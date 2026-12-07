@@ -9,6 +9,7 @@ services:
       - |
         bitcoind -datadir=/data -regtest -server=1 -rpcbind=0.0.0.0 \
           -rpcallowip=0.0.0.0/0 -rpcport=18443 -txindex=1 \
+          -persistmempool=${REGTEST_PERSIST_MEMPOOL:-1} \
           -fallbackfee=0.00001 -listen=1 -discover=0 &
         bitcoin_pid=$$!
         while [ ! -f /data/regtest/.cookie ]; do sleep 1; done
@@ -18,7 +19,7 @@ services:
     volumes:
       - bitcoin:/data
     ports:
-      - "127.0.0.1:29443:18443"
+      - "127.0.0.1:${REGTEST_BITCOIN_PORT:-29443}:18443"
     healthcheck:
       test: ["CMD", "bitcoin-cli", "-datadir=/data", "-regtest", "getblockchaininfo"]
       interval: 2s
@@ -42,7 +43,7 @@ services:
       - bitcoin:/bitcoin:ro
       - electrs:/db
     ports:
-      - "127.0.0.1:62401:60401"
+      - "127.0.0.1:${REGTEST_ELECTRUM_PORT:-62401}:60401"
     depends_on:
       bitcoin:
         condition: service_healthy

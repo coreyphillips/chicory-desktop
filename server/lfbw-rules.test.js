@@ -512,7 +512,7 @@ test('perkwFromSatVb converts at 250 sat/kw per sat/vB and never goes under the 
 const ch = (extra) => ({ channelId: 'c1', peerPubkey: PK, state: 'NORMAL', htlcUsable: true, ...extra });
 const confirmed = [{ height: 100 }, { height: 120 }];
 
-test('channelize waits below the floor, on any unconfirmed UTXO, on a pending or splicing channel', () => {
+test('channelize waits below the floor, on incomplete deposit details, on a pending or splicing channel', () => {
 	const base = { onchainSats: 50000, utxos: confirmed, channels: [], primaryPubkey: PK };
 	assert.deepEqual(lfbw.channelizeTarget({ ...base, onchainSats: 24999 }), { action: 'wait', reason: 'below-floor' });
 	assert.deepEqual(lfbw.channelizeTarget({ ...base, utxos: [{ height: 100 }, { height: null }] }), { action: 'wait', reason: 'unconfirmed' });
@@ -654,4 +654,26 @@ test('a move waits while the quoted fee is more than a twentieth of the amount, 
 		action: 'wait',
 		reason: 'quote-too-small'
 	});
+});
+
+test('pending inputs require a complete spendable set and a tracked open even with an external primary', () => {
+	const coin = { height: 0, txid: '11'.repeat(32), vout: 2, valueSats: 50000 };
+	const target = utxos => lfbw.channelizeTarget({ onchainSats: 60000, utxos, channels: [], primaryPubkey: PK });
+	const inputs = [coin.txid + ':2'];
+	assert.deepEqual(target([coin]), { action: 'open', earlyInputs: inputs });
+	for (const bad of [{ frozen: true }, { height: null }, { vout: -1 }, { txid: '' }, { valueSats: 10000 }]) {
+		assert.equal(target([{ ...coin, ...bad }]).action, 'wait');
+	}
+	for (const transport of [undefined, 'iroh']) {
+		const order = lfbw.channelizeOrder(target([coin]), {
+			txQuote: { maxSendSats: 49500, feeSats: 500 }, feeNormal: 2, mode: 'external', trusted: true,
+			blockHeight: 200, primary: { pubkey: PK, transport, connectHost: '127.0.0.1', connectPort: 9101 }
+		});
+		assert.equal(order.path, '/channel/open-early');
+		assert.equal(order.body.max, true);
+		assert.equal(order.body.trusted, false);
+		assert.deepEqual(order.body.inputs, inputs);
+		assert.equal(order.body.requestFunds, undefined);
+		assert.equal(order.body.host, transport ? undefined : '127.0.0.1');
+	}
 });
