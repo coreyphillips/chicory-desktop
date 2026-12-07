@@ -15,8 +15,25 @@ async function fixture(t, version = '0.41.0') {
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'beignet', version }));
   fs.writeFileSync(path.join(dir, 'dist/cli/beignet-node.js'), `${patch.ORIGINAL_METHOD}\n${patch.ORIGINAL_ZERO_RESERVE}`);
   fs.writeFileSync(path.join(dir, 'dist/cli/daemon.js'), 'const address = await node.getNewAddress();\nreturn success({ address });\nreturn success({ address, bip21: uri.value });');
-  return { dir, patch };
+  const { nodeEdits, headerEdits } = await import('../scripts/engine-startup.mjs');
+  const startup = nodeEdits.map(([before]) => before).join('\n');
+  const file = path.join(dir, 'dist/cli/beignet-node.js');
+  fs.appendFileSync(file, '\n' + startup);
+  fs.mkdirSync(path.join(dir, 'dist/lightning/chain'), { recursive: true });
+  const backend = path.join(dir, 'dist/lightning/chain/electrum-backend.js');
+  fs.writeFileSync(backend, headerEdits.map(([before]) => before).join('\n'));
+  return { dir, patch, startup, file, backend, original: fs.readFileSync(file, 'utf8') };
 }
+
+test('a changed header retry leaves the node and daemon untouched', async t => {
+  const { dir, patch, file, backend, original } = await fixture(t);
+  const daemon = path.join(dir, 'dist/cli/daemon.js');
+  const routes = fs.readFileSync(daemon, 'utf8');
+  fs.writeFileSync(backend, fs.readFileSync(backend, 'utf8').replace('subscribeToHeaders(retry)', 'retry'));
+  assert.throws(() => patch.patchEngine(dir), /startup patch. No files were changed/);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.equal(fs.readFileSync(daemon, 'utf8'), routes);
+});
 test('the engine patch is version-checked, shape-checked and idempotent', async t => {
   const { dir, patch } = await fixture(t);
   assert.equal(patch.patchEngine(dir).changed, true);
@@ -29,7 +46,7 @@ test('the engine patch is version-checked, shape-checked and idempotent', async 
   const changed = await fixture(t);
   fs.writeFileSync(path.join(changed.dir, 'dist/cli/daemon.js'), 'changed source');
   assert.throws(() => patch.patchEngine(changed.dir), /No files were changed/);
-  assert.equal(fs.readFileSync(path.join(changed.dir, 'dist/cli/beignet-node.js'), 'utf8'), `${patch.ORIGINAL_METHOD}\n${patch.ORIGINAL_ZERO_RESERVE}`);
+  assert.equal(fs.readFileSync(changed.file, 'utf8'), changed.original);
   const source = await fixture(t); fs.mkdirSync(path.join(source.dir, '.git'));
   assert.throws(() => patch.patchEngine(source.dir), /source checkout/);
 });
@@ -70,15 +87,17 @@ test('a desktop wallet accepts its primary reserve waiver and a primary keeps it
   assert.deepEqual({ ...policy({ waiveClientReserve: true }) }, { role: 'primary', advertise: true, waiveClientReserve: true });
   assert.deepEqual({ ...policy({ jitReceive: { enabled: true } }) }, { role: 'primary', advertise: false, waiveClientReserve: false });
 });
-test('an engine that already has the fresh-address patch gains only the zero-reserve patch', async t => {
-  const { dir, patch } = await fixture(t);
+test('a fresh-address engine gains reserve and startup changes without repatching routes', async t => {
+  const { dir, patch, startup } = await fixture(t);
   const file = path.join(dir, 'dist/cli/beignet-node.js');
   // The runtimes built before the zero-reserve patch.
-  fs.writeFileSync(file, `${patch.ORIGINAL_METHOD}${patch.FRESH_METHOD}\n${patch.ORIGINAL_ZERO_RESERVE}`);
+  fs.writeFileSync(file, `${patch.ORIGINAL_METHOD}${patch.FRESH_METHOD}\n${patch.ORIGINAL_ZERO_RESERVE}\n${startup}`);
   fs.writeFileSync(path.join(dir, 'dist/cli/daemon.js'), 'const address = body?.fresh === true ? await node.getFreshReceiveAddress() : await node.getNewAddress(); // chicory-host-fresh-address-v1\nreturn success({ address, ...(body?.fresh === true ? { fresh: true } : {}) });\nreturn success({ address, bip21: uri.value, ...(body?.fresh === true ? { fresh: true } : {}) });');
   const daemon = fs.readFileSync(path.join(dir, 'dist/cli/daemon.js'), 'utf8');
   assert.equal(patch.patchEngine(dir).changed, true);
-  assert.equal(fs.readFileSync(file, 'utf8'), `${patch.ORIGINAL_METHOD}${patch.FRESH_METHOD}\n${patch.WALLET_ZERO_RESERVE}`);
+  const patched = fs.readFileSync(file, 'utf8');
+  assert.ok(patched.startsWith(`${patch.ORIGINAL_METHOD}${patch.FRESH_METHOD}\n${patch.WALLET_ZERO_RESERVE}\n`));
+  assert.match(patched, /this\.startInitialWalletSync\(\)/);
   assert.equal(fs.readFileSync(path.join(dir, 'dist/cli/daemon.js'), 'utf8'), daemon);
   assert.equal(patch.patchEngine(dir).changed, false);
 });

@@ -35,7 +35,14 @@
     "destination": "package.json dependency"
   },
   "engineVersion": "0.41.0",
+  "beignet-portable-engine": {
+    "repository": "https://github.com/coreyphillips/beignet-portable-engine",
+    "startup": "cf24cd9867cdf563995645f98098ecb1c5bf2d9c",
+    "electrum": "5f0ae226d8f375e4840f9a5823addfb0a639b0ca",
+    "destination": "scripts/engine-startup.mjs"
+  },
   "enginePatches": [
+    "scripts/engine-startup.mjs",
     "scripts/apply-engine-patches.mjs",
     "scripts/apply-storage-encryption.mjs"
   ],

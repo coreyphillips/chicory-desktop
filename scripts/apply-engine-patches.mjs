@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { patchStartup } from './engine-startup.mjs';
 
 export const ORIGINAL_METHOD = `    async getNewAddress() {
         const result = await this.wallet.fetchNextAvailableAddress();
@@ -73,8 +74,12 @@ export function patchEngine(directory) {
   const reserveDone = once(node, WALLET_ZERO_RESERVE) && !node.includes(ORIGINAL_ZERO_RESERVE);
   if (!reserveDone && (node.includes('chicory-host-zero-reserve-v1') || !once(node, ORIGINAL_ZERO_RESERVE)))
     throw new Error('The engine source shape does not match the reviewed zero-reserve patch. No files were changed.');
-  if (freshDone && reserveDone) return { changed: false, version: packageInfo.version };
-  let nodePatched = freshDone ? node : node.replace(ORIGINAL_METHOD, ORIGINAL_METHOD + FRESH_METHOD);
+  const backendPath = path.join(root, 'dist/lightning/chain/electrum-backend.js');
+  const backend = fs.readFileSync(backendPath, 'utf8');
+  const startup = patchStartup(node, backend);
+  if (freshDone && reserveDone && startup.node === node) return { changed: false, version: packageInfo.version };
+  let nodePatched = startup.node;
+  if (!freshDone) nodePatched = nodePatched.replace(ORIGINAL_METHOD, ORIGINAL_METHOD + FRESH_METHOD);
   if (!reserveDone) nodePatched = nodePatched.replace(ORIGINAL_ZERO_RESERVE, WALLET_ZERO_RESERVE);
   let daemonPatched = daemon;
   if (!freshDone) {
@@ -82,6 +87,7 @@ export function patchEngine(directory) {
     for (const [original, replacement] of RESPONSES) daemonPatched = daemonPatched.replace(original, replacement);
   }
   fs.writeFileSync(nodePath, nodePatched);
+  if (startup.backend !== backend) fs.writeFileSync(backendPath, startup.backend);
   if (daemonPatched !== daemon) fs.writeFileSync(daemonPath, daemonPatched);
   return { changed: true, version: packageInfo.version };
 }
@@ -90,5 +96,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const directory = process.argv[2];
   if (!directory) throw new Error('Usage: node scripts/apply-engine-patches.mjs /path/to/installed/beignet');
   const result = patchEngine(directory);
-  console.log(`Beignet ${result.version} host fresh-address and zero-reserve patches ${result.changed ? 'applied' : 'already present'}.`);
+  console.log(`Beignet ${result.version} host patches ${result.changed ? 'applied' : 'already present'}.`);
 }
