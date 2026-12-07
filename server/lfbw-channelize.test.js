@@ -101,7 +101,7 @@ test('with no channel yet the whole balance opens one to the primary, zero-conf 
 	assert.deepEqual(m.calls.find((c) => c.path === '/tx/quote').body, { satsPerVbyte: 7, max: true, channelFunding: true });
 });
 
-test('nothing moves while a UTXO is unconfirmed, below the floor, or when setup is not ready', async () => {
+test('a splice waits for confirmation and all moves wait below the floor or before setup', async () => {
 	const unconfirmed = harness({
 		answers: { 'w1 GET /balance': { onchain: 50000 }, 'w1 GET /utxos': [{ height: null }], 'w1 GET /channels': [usable] }
 	});
@@ -248,11 +248,11 @@ test('a dual-funded open that succeeds is a decision of its own, and "move now" 
 	assert.equal(m.calls.filter((c) => c.path === '/channel/open-v2').length, 2);
 });
 
-test('channelize is woken by a deposit arriving, one confirming, and the home channel becoming usable', () => {
+test('channelize is woken by deposit events, channel readiness and released funding inputs', () => {
 	const { CHANNELIZE_EVENTS } = require('./lfbw');
 	// transaction:received as well: the engine relays confirmed only on a
 	// transition, so a deposit first seen in a block never confirms again.
-	assert.deepEqual([...CHANNELIZE_EVENTS], ['transaction:received', 'transaction:confirmed', 'channel:ready']);
+	assert.deepEqual([...CHANNELIZE_EVENTS], ['transaction:received', 'transaction:confirmed', 'channel:ready', 'channel:funding-released']);
 });
 
 test('a fee above a twentieth of the deposit holds the move, is said once, and yields to "move now"', async () => {
@@ -357,4 +357,36 @@ test('an unreadable reservation journal prevents channelization', async () => {
 		m.calls.some((c) => c.method === 'POST'),
 		false
 	);
+});
+
+test('a pending 50k deposit and confirmed 10k start one tracked, non-zero-conf max open', async () => {
+	const inputs = [
+		{ txid: 'ab'.repeat(32), vout: 1, valueSats: 10000, height: 120 },
+		{ txid: 'cd'.repeat(32), vout: 0, valueSats: 50000, height: 0 }
+	];
+	const answers = {
+		'w1 GET /balance': { onchain: 60000 },
+		'w1 GET /utxos': inputs,
+		'w1 GET /channels': [],
+		'w1 GET /fees/estimates': { normal: 2 },
+		'w1 POST /tx/quote': { maxSendSats: 59620, feeSats: 380 }
+	};
+	const { m } = harness({ answers });
+	assert.equal((await m._lfbwChannelize('w1')).action, 'open');
+	const calls = m.calls.filter(c => c.method === 'POST' && c.path.startsWith('/channel/'));
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].path, '/channel/open-early');
+	assert.deepEqual(calls[0].body, {
+		pubkey: PK_P, host: '127.0.0.1', port: 9901, amountSats: 59620,
+		satsPerVbyte: 2, max: true, trusted: false, inputs: [inputs[0].txid + ':1', inputs[1].txid + ':0']
+	});
+
+	for (const channels of [[usable], [{ ...usable, htlcUsable: false, state: 'OPENING' }], null]) {
+		const { m } = harness({ answers: { ...answers, 'w1 GET /channels': channels } });
+		await m._lfbwChannelize('w1', { force: true });
+		assert.ok(!m.calls.some(c => c.method === 'POST'));
+	}
+	const pricey = harness({ answers: { ...answers, 'w1 POST /tx/quote': { maxSendSats: 54000, feeSats: 6000 } } });
+	assert.equal((await pricey.m._lfbwChannelize('w1')).reason, 'fee-too-high');
+	assert.ok(!pricey.m.calls.some(c => c.path.startsWith('/channel/')));
 });

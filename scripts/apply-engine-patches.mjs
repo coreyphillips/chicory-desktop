@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { patchFundingInputs } from './engine-funding-inputs.mjs';
+import { patchEarlyOpen } from './engine-early-open.mjs';
 import { patchStartup } from './engine-startup.mjs';
 
 export const ORIGINAL_METHOD = `    async getNewAddress() {
@@ -77,7 +79,8 @@ export function patchEngine(directory) {
   const backendPath = path.join(root, 'dist/lightning/chain/electrum-backend.js');
   const backend = fs.readFileSync(backendPath, 'utf8');
   const startup = patchStartup(node, backend);
-  if (freshDone && reserveDone && startup.node === node) return { changed: false, version: packageInfo.version };
+  const routesPath = path.join(root, 'dist/cli/routes.js');
+  const routes = fs.readFileSync(routesPath, 'utf8');
   let nodePatched = startup.node;
   if (!freshDone) nodePatched = nodePatched.replace(ORIGINAL_METHOD, ORIGINAL_METHOD + FRESH_METHOD);
   if (!reserveDone) nodePatched = nodePatched.replace(ORIGINAL_ZERO_RESERVE, WALLET_ZERO_RESERVE);
@@ -86,9 +89,17 @@ export function patchEngine(directory) {
     daemonPatched = daemonPatched.replace(ORIGINAL_ROUTE, FRESH_ROUTE);
     for (const [original, replacement] of RESPONSES) daemonPatched = daemonPatched.replace(original, replacement);
   }
-  fs.writeFileSync(nodePath, nodePatched);
+  const helperPath = path.join(root, 'dist/cli/early-funding.cjs');
+  const early = patchEarlyOpen(nodePatched, daemonPatched, routes, helperPath);
+  const fundingWrites = patchFundingInputs(root);
+  if (!fundingWrites.length && early.node === node && early.daemon === daemon && early.routes === routes && !early.helper && startup.backend === backend)
+    return { changed: false, version: packageInfo.version };
+  for (const [file, text] of fundingWrites) fs.writeFileSync(file, text);
+  if (early.helper) fs.writeFileSync(helperPath, early.helper);
+  if (early.routes !== routes) fs.writeFileSync(routesPath, early.routes);
+  if (early.node !== node) fs.writeFileSync(nodePath, early.node);
   if (startup.backend !== backend) fs.writeFileSync(backendPath, startup.backend);
-  if (daemonPatched !== daemon) fs.writeFileSync(daemonPath, daemonPatched);
+  if (early.daemon !== daemon) fs.writeFileSync(daemonPath, early.daemon);
   return { changed: true, version: packageInfo.version };
 }
 

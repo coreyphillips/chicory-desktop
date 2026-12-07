@@ -1,3 +1,63 @@
+# Desktop manager regtest verification
+
+## Test channel funding with a pending deposit
+
+A Lightning-first wallet can open its first channel with a primary when
+eligible on-chain inputs reach 25,000 sats, even with a pending deposit.
+The normal fee and minimum checks apply. This open skips a liquidity
+purchase and requires confirmations before Lightning payments. Splicing
+into an existing channel still waits for confirmed deposits.
+
+Use an empty, isolated regtest manager and a dedicated Compose project.
+The eviction tests restart Bitcoin Core and Electrs and clear the test
+mempool. Before starting the services, export `REGTEST_PERSIST_MEMPOOL=0`
+and set `REGTEST_ELECTRUM_PORT` to a free, fixed loopback port. Use that
+same port for the manager and test. Allow at least 20 child ports and
+their corresponding Lightning ports. Start with an empty mempool and a
+`chicory-test` wallet with at least 101 blocks mined. Set
+`REGTEST_MANAGER_URL` to the manager's `http://127.0.0.1` origin, including
+its port. Set `BEIGNET_ROOT` to the patched Beignet package directory.
+
+For the external primary cases, run a second manager with its own unused
+port, wallet directory and child port range on the same test chain. Export
+its origin as `REGTEST_PRIMARY_MANAGER_URL`. Desktop recognizes a local
+sibling wallet even when given its URI. Without the second manager the
+script runs only the internal cases.
+
+```sh
+export REGTEST_BITCOIN_CONTAINER=$(docker compose -f scripts/regtest/compose.yml ps -q bitcoin)
+export REGTEST_ELECTRS_CONTAINER=$(docker compose -f scripts/regtest/compose.yml ps -q electrs)
+node --test scripts/early-funding.test.cjs scripts/funding-inputs.test.cjs
+node scripts/regtest/pending-deposits.ts
+```
+
+Use `REGTEST_DEPOSIT_PRIMARY=internal` or `uri` to choose a primary type.
+Use `REGTEST_DEPOSIT_CASE` to run one case. Set `REGTEST_DEPOSIT_LIVE=1`
+to repeat the cancellation and fee bump cases with the wallet running.
+These cases verify recovery before the next block.
+
+| Case | Verification |
+| --- | --- |
+| `success` | The original 10,000 sat output and the pending 50,000 sat output fund one channel before mining. The deposit and funding confirm together. |
+| `cancel` | A conflicting transaction removes the deposit. The original 10,000 sat output is unfrozen after restart and funds a new channel with a later deposit. |
+| `replace` | A fee bump changes the deposit's transaction ID. A new funding transaction uses the replacement and the same 10,000 sat output. |
+| `evict` | Both transactions leave the mempool without a new block. The wallet regains the original 10,000 sat output unfrozen. |
+| `resurrect` | After eviction, the original signed pair returns. The same channel becomes usable after confirmation. |
+
+The wallet keeps watching the signed funding transaction after releasing
+its own reservations. A mempool eviction can be temporary. A backend
+connection error alone cannot release a coin.
+
+### Local verification on December 7, 2026
+
+The Desktop manager and Beignet 0.41.0 passed all five cases with
+both internal and external primaries on Bitcoin Core 31 and Electrs. With
+the test fee estimate, both coins funded a 59,235 sat channel and paid a
+765 sat miner fee. Both peers reported zero sendable sats before confirmation.
+The internal cancellation and fee bump cases also passed with the wallet
+running, without mining a block before recovery. These results cover the
+manager and wallet engine. Packaged releases require separate verification.
+
 > Historical upstream evidence: this report was produced for Chicory Umbrel. It does not record funded tests of the desktop package.
 
 # Funded regtest verification

@@ -2212,9 +2212,8 @@ class WalletManager {
 				if (name === 'direct-funding:offer:accepted' && data && data.paired === false) {
 					this.runtimeState(id).lfbwUnpaired = { at: Date.now() };
 				}
-				// A deposit arriving or confirming, or the home channel becoming
-				// usable, is exactly when a lightning-first wallet has something
-				// to move. The pass itself checks every UTXO has confirmed.
+				// A replacement may have arrived while its predecessor still
+				// held the wallet inputs. Re-evaluate as soon as they are released.
 				if (lfbw.isLfbw(rec) && lfbw.CHANNELIZE_EVENTS.includes(name)) {
 					this._scheduleChannelize(id);
 				}
@@ -4376,7 +4375,7 @@ class WalletManager {
 	}
 
 	/**
-	 * Move a lightning-first wallet's confirmed on-chain funds into its
+	 * Move a lightning-first wallet's on-chain funds into its
 	 * channel with the primary: a splice-in when the home channel exists, a
 	 * max open when nothing does. The decision is pure (lfbw.js); this is
 	 * the I/O around it. A failure backs off rather than retrying every
@@ -4503,7 +4502,7 @@ class WalletManager {
 			this._log(id, `lightning-first: moving ${order.body.amountSats} sats on-chain into a new channel with the primary`);
 			// A plain open rides the live connection, so an Iroh primary that
 			// dropped since setup is dialed again first.
-			if (order.path === '/channel/open') await this._connectPrimary(rec, primary);
+			if (primary.transport) await this._connectPrimary(rec, primary);
 			await this._daemonCall(rec, 'POST', order.path || '/channel/connect-and-open', order.body);
 			return decided({ action: 'open', amountSats: order.body.amountSats });
 		} catch (err) {

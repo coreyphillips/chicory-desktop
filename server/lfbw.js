@@ -7,7 +7,7 @@
  *
  * A lightning-first wallet (LFBW) has one balance the user sees and one
  * "primary node" it keeps a single home channel with. Everything that lands
- * on-chain moves into that channel once it confirms, inbound capacity is
+ * on-chain moves into that channel, inbound capacity is
  * provisioned by the primary just in time (the engine's JIT receive), and
  * sending to a bitcoin address is a splice-out of the home channel. The
  * primary is either a sibling wallet under this manager (internal, paired
@@ -24,8 +24,7 @@
 const { parsePrimaryUri, parsePrimaryFallback } = require('./primary-uri');
 const { irohModuleMissing } = require('./engine');
 
-// On-chain funds below this wait; at or above it they move into the home
-// channel once every UTXO has confirmed.
+// Minimum on-chain balance for an automatic open or splice.
 const CHANNELIZE_FLOOR_SATS = 25000;
 // Smallest channel the wallet will open with its primary.
 const MIN_CHANNEL_SATS = 20000;
@@ -55,7 +54,7 @@ const CHANNELIZE_DEBOUNCE_MS = 2000;
 // relays confirmed only on a transition, so a deposit first seen in a block
 // (a catch-up sync, a payment mined before the wallet noticed it) arrives
 // as received with confirmed true and never confirms again.
-const CHANNELIZE_EVENTS = Object.freeze(['transaction:received', 'transaction:confirmed', 'channel:ready']);
+const CHANNELIZE_EVENTS = Object.freeze(['transaction:received', 'transaction:confirmed', 'channel:ready', 'channel:funding-released']);
 // Price ceiling for inbound bought from an external primary (bLIP-51). The
 // open aborts if the LSP asks more; the engine budgets the lease fee out of
 // the contribution against exactly these numbers.
@@ -840,17 +839,29 @@ function channelsWithPrimary(channels, primaryPubkey) {
 }
 
 /**
- * What channelize should do next, from the wallet's live state and before
- * any quote is fetched. RBF safety: an on-chain deposit can be replaced by
- * its sender until it confirms, and channelizing an unconfirmed deposit
- * would hand the pair a channel whose funding the depositor can still yank,
- * so nothing moves while any UTXO is unconfirmed; one block settles it.
+ * A new channel can spend a pending deposit in the same block. Only the
+ * tracked, confirmation-gated open can do this. A splice replaces a live
+ * funding output and must still wait for all deposits to confirm.
  */
 function channelizeTarget({ onchainSats, utxos, channels, primaryPubkey }) {
 	if (!(onchainSats >= CHANNELIZE_FLOOR_SATS)) return { action: 'wait', reason: 'below-floor' };
-	if (!Array.isArray(utxos)) return { action: 'wait', reason: 'no-utxos' };
-	if (utxos.some((u) => !u.height || u.height <= 0)) return { action: 'wait', reason: 'unconfirmed' };
+	if (!Array.isArray(utxos) || !utxos.length) return { action: 'wait', reason: 'no-utxos' };
+	if (!Array.isArray(channels)) return { action: 'wait', reason: 'channel-pending' };
 	const { home, pending } = channelsWithPrimary(channels, primaryPubkey);
+	if (utxos.some((u) => !Number.isSafeInteger(u?.height) || u.height <= 0)) {
+		const wait = { action: 'wait', reason: 'unconfirmed' };
+		if (home || pending.length) return wait;
+		const inputs = utxos.filter((u) => !u?.frozen);
+		if (inputs.some((u) =>
+			!Number.isSafeInteger(u?.height) || u.height < -1 ||
+			typeof u.txid !== 'string' || !/^[0-9a-f]{64}$/i.test(u.txid) ||
+			!Number.isSafeInteger(u.vout) || u.vout < 0 || u.vout > 0xffffffff ||
+			!Number.isSafeInteger(u.valueSats) || u.valueSats <= 0
+		)) return wait;
+		if (!inputs.some((u) => u.height <= 0) ||
+			inputs.reduce((sum, u) => sum + u.valueSats, 0) < CHANNELIZE_FLOOR_SATS) return wait;
+		return { action: 'open', earlyInputs: inputs.map((u) => u.txid + ':' + u.vout).sort() };
+	}
 	if (home) {
 		if (home.state === 'SPLICING') return { action: 'wait', reason: 'splicing' };
 		return { action: 'splice-in', channelId: home.channelId };
@@ -909,6 +920,15 @@ function channelizeOrder(
 				// an external primary that does not trust us would reject the type.
 				trusted: mode === 'internal' && trusted === true
 			};
+		if (target.earlyInputs) {
+			// An older daemon must reject this operation instead of quietly
+			// opening a channel without recovery. Never buy a lease on it.
+			return {
+				action: 'open',
+				path: '/channel/open-early',
+				body: { ...open, trusted: false, inputs: target.earlyInputs }
+			};
+		}
 		if (mode === 'external') {
 			const requested = Math.min(amount, DEFAULT_INBOUND_SATS);
 			const leaseFeeCeil =
