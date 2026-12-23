@@ -1075,14 +1075,14 @@ function FullBackupPanel() {
 
       {showHelp ? (
         <Note tone="info" glyph="shield">
-          Cloud backups are encrypted on this device with a key derived from each wallet's recovery phrase. Seed phrases are never stored in the cloud. Saves your ranked primaries, Quorum Guardian credentials, static channel backups, and notes so restoring takes only your recovery phrase.
+          Backups are encrypted on this device with a key derived from each wallet's recovery phrase (your phrase is never written to the file). Saves your ranked primaries, Quorum Guardian credentials, static channel backups, and notes, updating automatically when channels open or close or recovery settings change. Routine sends and receives are protected live by your primary node or Quorum Guardians rather than files.
         </Note>
       ) : null}
 
       {cloud ? (
         <View style={styles.backupCard}>
           <View style={styles.backupCardHeader}>
-            <Text style={styles.backupCardTitle}>Automatic cloud sync</Text>
+            <Text style={styles.backupCardTitle}>Automatic backup</Text>
             <View
               style={[
                 styles.statusBadge,
@@ -1149,7 +1149,7 @@ function FullBackupPanel() {
               <View accessibilityRole="radiogroup" style={styles.providerRow}>
                 {(
                   [
-                    { id: 'folder', label: 'Cloud Folder' },
+                    { id: 'folder', label: 'Folder' },
                     { id: 'webdav', label: 'WebDAV' },
                   ] as const
                 ).map(option => {
@@ -1193,7 +1193,7 @@ function FullBackupPanel() {
               {cloudProvider === 'folder' ? (
                 <>
                   <Field
-                    label="Synced cloud folder"
+                    label="Backup folder"
                     value={cloudFolder}
                     onChangeText={setCloudFolder}
                     mono
@@ -1267,8 +1267,8 @@ function FullBackupPanel() {
               )}
 
               <Toggle
-                label="Auto-sync changes"
-                accessibilityLabel="Automatically update the encrypted cloud backup when wallet settings or guardians change"
+                label="Auto-sync on channel or setup changes"
+                accessibilityLabel="Automatically update the encrypted backup when channels open or close or recovery settings change"
                 value={cloudAutoSync}
                 disabled={cloudBusy}
                 onValueChange={setCloudAutoSync}
