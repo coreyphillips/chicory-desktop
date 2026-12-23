@@ -30,6 +30,8 @@ import { NetworkSettings } from '../../screens/NetworkSettings';
 import { motionReduced } from '../../services/motion';
 import type { NetworkProfile } from '../../services/networks';
 import type { WalletAdapter } from '../../services/wallet';
+import { recoveryAdapterOf } from '../../services/recovery';
+import { ChannelRecoveryPanel } from '../settings/ChannelRecovery';
 import { DiagnosticsPanel } from '../settings/Diagnostics';
 import { usePhaseBack } from '../../stage/StageContext';
 import { space } from '../../theme';
@@ -87,9 +89,20 @@ export function OfflineWallet({
   loadPhrase: () => Promise<string>;
   client: WalletAdapter;
 }) {
-  // An editor left open elsewhere opens the panel it lives in.
-  const [panel, setPanel] = useState(networkEditor);
+  const recoveryAdapter = recoveryAdapterOf(client);
+  const recoveryHold =
+    !!recoveryAdapter &&
+    /guardian|recovery|restore|waiting for the primary/i.test(error);
+  // An editor left open elsewhere, or a pending recovery hold, opens the panel it lives in.
+  const [panel, setPanel] = useState(networkEditor || recoveryHold);
+  const [showRecovery, setShowRecovery] = useState(recoveryHold);
   const [diagnostics, setDiagnostics] = useState(false);
+  useEffect(() => {
+    if (recoveryHold) {
+      setPanel(true);
+      setShowRecovery(true);
+    }
+  }, [recoveryHold]);
   // Closing the panel closes the editor inside it, so back never has an
   // unseen editor to close first.
   const togglePanel = () => {
@@ -178,6 +191,20 @@ export function OfflineWallet({
       </View>
       {panel ? (
         <SetupPanel network={network}>
+          {recoveryAdapter ? (
+            <>
+              <LinkButton
+                label={showRecovery ? 'Hide channel recovery' : 'Channel recovery'}
+                onPress={() => setShowRecovery(v => !v)}
+              />
+              {showRecovery ? (
+                <ChannelRecoveryPanel
+                  adapter={recoveryAdapter}
+                  onRecovered={onRetryConnection}
+                />
+              ) : null}
+            </>
+          ) : null}
           <LinkButton
             label={
               networkEditor ? copy.phase.hideNetwork : copy.phase.changeNetwork

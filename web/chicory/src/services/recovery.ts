@@ -20,6 +20,7 @@ export interface RecoveryChannelDetail {
 }
 
 export interface DetailedRecoveryStatus {
+  walletId?: string;
   mode: RecoveryMode;
   state: 'disabled' | 'running' | 'restore-required' | 'restoring' | 'restart-required' | 'fenced';
   importPending: boolean;
@@ -45,11 +46,12 @@ export interface DetailedRecoveryStatus {
   guardianRotationAvailable?: boolean;
   channels: RecoveryChannelDetail[];
   heldChannels: RecoveryChannelDetail[];
+  revokedChannels: RecoveryChannelDetail[];
 }
 
 export interface SelfCloseQuote {
   channelId: string;
-  address: string;
+  address?: string;
   localSats: number;
   feeSats: number;
   payoutSats: number;
@@ -66,7 +68,12 @@ export interface GuardianCandidate {
   id: string;
   name: string;
   network: string;
-  entry: string;
+  nodeId?: string;
+  running?: boolean;
+  onionUri?: string | null;
+  publicUri?: string | null;
+  localUri?: string | null;
+  entry?: string;
 }
 
 export interface RecoveryRestoreResult {
@@ -83,18 +90,21 @@ export interface RecoveryRestoreResult {
 export interface ChannelRecoveryAdapter {
   getDetailedRecoveryStatus(): Promise<DetailedRecoveryStatus>;
   adoptCapsuleGuardians(mode?: 'quorum' | 'async-remote'): Promise<void>;
+  adoptAndRestoreCapsuleGuardians?(mode?: 'quorum' | 'async-remote'): Promise<RecoveryRestoreResult>;
   restoreFromGuardians(): Promise<RecoveryRestoreResult>;
   restoreFromCapsule(unfenced?: boolean): Promise<RecoveryRestoreResult>;
+  cancelPendingPeerRestore?(): Promise<void>;
   updateRecoverySettings(input: {
     recoveryMode?: RecoveryMode;
     recoveryGuardians?: string[];
+    recoveryAutoApply?: boolean;
     guardianServe?: boolean;
   }): Promise<void>;
   rotateGuardians?(guardians: string[]): Promise<{ generation?: string; retired?: number }>;
   resolveGuardian?(uri: string): Promise<ResolvedGuardian>;
   getGuardianCandidates?(): Promise<GuardianCandidate[]>;
   quoteSelfClose(channelId: string): Promise<SelfCloseQuote>;
-  executeSelfClose(channelId: string, address: string): Promise<{ txid?: string }>;
+  executeSelfClose(channelId: string, address?: string): Promise<{ txid?: string }>;
   getStaticChannelBackup?(): Promise<{ encoded: string }>;
   restoreStaticChannelBackup?(encoded: string): Promise<{ recovering?: string[] }>;
 }
@@ -110,11 +120,15 @@ export function recoveryNeedsAttention(status: DetailedRecoveryStatus | null): b
   if (!status) return false;
   return (
     status.importPending ||
+    status.autoApply.phase === 'refused' ||
     status.state === 'restore-required' ||
     status.state === 'restoring' ||
     status.state === 'restart-required' ||
     status.state === 'fenced' ||
     status.heldChannels.length > 0 ||
-    (status.mode === 'peer-storage' && (status.capsules.best?.guardians.length ?? 0) === 3)
+    status.revokedChannels.length > 0 ||
+    (status.mode === 'peer-storage' &&
+      status.channels.length === 0 &&
+      (status.capsules.best?.guardians.length ?? 0) === 3)
   );
 }

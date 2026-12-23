@@ -23,6 +23,8 @@ import {
   Toggle,
 } from './ui';
 
+const CHANNELIZATION_FLOOR_SATS = 25_000;
+
 function formatSats(value: number): string {
   return `${Math.round(value).toLocaleString('en-US')} sats`;
 }
@@ -48,6 +50,12 @@ function isPlainNodeUri(value: string): boolean {
   return /^[0-9a-fA-F]{66}@(\[[0-9a-fA-F:]+\]|[^:\s@/]+):(\d{1,5})$/.test(value.trim());
 }
 
+function candidateUri(candidate: GuardianCandidate): string | null {
+  if (typeof candidate.entry === 'string' && candidate.entry.trim()) return candidate.entry.trim();
+  const uri = candidate.onionUri || candidate.publicUri || candidate.localUri;
+  return typeof uri === 'string' && uri.trim() ? uri.trim() : null;
+}
+
 /**
  * Channel recovery panel shared across Umbrel, Desktop, and Mobile Settings.
  * Covers Tier 2 peer-storage capsule restore, guided cooperative close-to-self
@@ -57,9 +65,11 @@ function isPlainNodeUri(value: string): boolean {
 export function ChannelRecoveryPanel({
   adapter,
   onRefresh,
+  onRecovered,
 }: {
   adapter: ChannelRecoveryAdapter;
   onRefresh?: () => Promise<void> | void;
+  onRecovered?: () => Promise<void> | void;
 }) {
   const [status, setStatus] = useState<DetailedRecoveryStatus | null>(null);
   const [candidates, setCandidates] = useState<GuardianCandidate[]>([]);
@@ -67,6 +77,7 @@ export function ChannelRecoveryPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [confirmAttempt, setConfirmAttempt] = useState(0);
 
   // Guided cooperative close-to-self state for held (restoreRecencyUnproven) channels.
   const [closeQuote, setCloseQuote] = useState<SelfCloseQuote | null>(null);
@@ -92,11 +103,11 @@ export function ChannelRecoveryPanel({
   }, []);
 
   const load = useCallback(
-    async (quiet = false) => {
+    async (quiet = false): Promise<DetailedRecoveryStatus | null> => {
       if (!quiet) setLoading(true);
       try {
         const next = await adapter.getDetailedRecoveryStatus();
-        if (!mounted.current) return;
+        if (!mounted.current) return null;
         setStatus(next);
         if (next.guardians.length === 3) {
           setSlots(prev =>
@@ -107,12 +118,18 @@ export function ChannelRecoveryPanel({
         }
         if (adapter.getGuardianCandidates) {
           const list = await adapter.getGuardianCandidates().catch(() => []);
-          if (mounted.current) setCandidates(list);
+          if (mounted.current) {
+            setCandidates(
+              list.filter(c => c && c.id !== next.walletId && candidateUri(c) !== null),
+            );
+          }
         }
+        return next;
       } catch (e) {
         if (mounted.current && !quiet) {
           setError(e instanceof Error ? e.message : 'Could not read channel recovery status.');
         }
+        return null;
       } finally {
         if (mounted.current && !quiet) setLoading(false);
       }
@@ -124,14 +141,18 @@ export function ChannelRecoveryPanel({
     void load();
   }, [load]);
 
-  // Poll quietly while peer-storage auto-apply or guardian restore is active.
+  // Poll quietly while waiting for a peer capsule, settling/applying, or restoring.
   useEffect(() => {
     if (!status) return;
+    const waitingAutoApply =
+      status.autoApply.enabled &&
+      (status.autoApply.phase === 'idle' ||
+        status.autoApply.phase === 'settling' ||
+        status.autoApply.phase === 'applying');
     const active =
       status.importPending ||
-      status.state === 'restoring' ||
-      status.autoApply.phase === 'settling' ||
-      status.autoApply.phase === 'applying';
+      waitingAutoApply ||
+      status.state === 'restoring';
     if (!active) return;
     const timer = setInterval(() => {
       void load(true);
@@ -154,6 +175,8 @@ export function ChannelRecoveryPanel({
       haptics.error();
       if (mounted.current) {
         setError(e instanceof Error ? e.message : 'Could not complete the recovery action.');
+        setConfirmAttempt(n => n + 1);
+        await load(true).catch(() => null);
       }
     } finally {
       if (mounted.current) setBusy(false);
@@ -161,22 +184,39 @@ export function ChannelRecoveryPanel({
   };
 
   const capsuleGuardiansCount = status?.capsules.best?.guardians.length ?? 0;
+  // Never offer capsule guardian takeover when this wallet already holds local
+  // channel state, because guardian takeover fences the previous writer before
+  // local reconstruction checks that the target database is empty.
   const canAdoptCapsuleGuardians =
-    status?.mode === 'peer-storage' && capsuleGuardiansCount === 3;
+    status?.mode === 'peer-storage' &&
+    capsuleGuardiansCount === 3 &&
+    (status?.channels.length ?? 0) === 0;
   const guardianRestoreReady = status?.state === 'restore-required';
+  const hasPinnedGuardians =
+    (status?.mode === 'quorum' || status?.mode === 'async-remote') &&
+    (status?.guardians.length ?? 0) === 3;
+  const waitingForPeerBackup =
+    status !== null &&
+    (status.importPending ||
+      (status.autoApply.enabled &&
+        (status.autoApply.phase === 'idle' ||
+          status.autoApply.phase === 'settling' ||
+          status.autoApply.phase === 'applying')));
 
   const commitLiveGuardianRestore = () => {
     void runAction(async () => {
-      if (canAdoptCapsuleGuardians) {
-        await adapter.adoptCapsuleGuardians('quorum');
-      }
-      const result = await adapter.restoreFromGuardians();
+      const result = canAdoptCapsuleGuardians
+        ? adapter.adoptAndRestoreCapsuleGuardians
+          ? await adapter.adoptAndRestoreCapsuleGuardians('quorum')
+          : (await adapter.adoptCapsuleGuardians('quorum'), await adapter.restoreFromGuardians())
+        : await adapter.restoreFromGuardians();
       haptics.success();
       const message = result.exact
         ? 'Live channels restored through Quorum Guardians. You can spend and receive on your existing channels now.'
         : 'Guardian restore completed. Refreshing wallet state.';
       setNotice(message);
       announce(message, { assertive: true });
+      await onRecovered?.();
     });
   };
 
@@ -190,6 +230,25 @@ export function ChannelRecoveryPanel({
           : 'Primary node backup applied. Existing balances are restored; close and reopen held channels to resume sending and receiving.';
       setNotice(message);
       announce(message, { assertive: true });
+      await onRecovered?.();
+    });
+  };
+
+  const continueWithoutPeerBackup = () => {
+    void runAction(async () => {
+      if (adapter.cancelPendingPeerRestore) {
+        await adapter.cancelPendingPeerRestore();
+      } else {
+        await adapter.updateRecoverySettings({
+          recoveryMode: 'peer-storage',
+          recoveryAutoApply: false,
+        });
+      }
+      haptics.success();
+      const message = 'Continued without waiting for a peer channel backup. Your wallet is ready to use.';
+      setNotice(message);
+      announce(message, { assertive: true });
+      await onRecovered?.();
     });
   };
 
@@ -208,7 +267,9 @@ export function ChannelRecoveryPanel({
       if (mounted.current) setCloseQuote(null);
       haptics.success();
       const message =
-        'Cooperative close started to this wallet. Once confirmed, Chicory will open a fresh spendable channel automatically.';
+        target.payoutSats >= CHANNELIZATION_FLOOR_SATS
+          ? 'Cooperative close started to this wallet. Once confirmed, Chicory will open a fresh spendable channel automatically.'
+          : 'Cooperative close started to this wallet. Funds will return to your on-chain balance once confirmed.';
       setNotice(message);
       announce(message, { assertive: true });
     });
@@ -222,9 +283,9 @@ export function ChannelRecoveryPanel({
     });
   };
 
-  const resolveSlot = async (index: 0 | 1 | 2) => {
+  const resolveSlot = async (index: 0 | 1 | 2, explicitUri?: string) => {
     if (!adapter.resolveGuardian || busy || resolvingSlot !== null) return;
-    const raw = slots[index].trim();
+    const raw = (explicitUri ?? slots[index]).trim();
     if (!raw) return;
     setResolvingSlot(index);
     setError('');
@@ -243,10 +304,31 @@ export function ChannelRecoveryPanel({
     }
   };
 
+  const pickCandidate = async (candidate: GuardianCandidate) => {
+    const emptyIndex = slots.findIndex(s => !s.trim());
+    if (emptyIndex < 0 || emptyIndex > 2) return;
+    const idx = emptyIndex as 0 | 1 | 2;
+    if (typeof candidate.entry === 'string' && candidate.entry.trim()) {
+      setSlot(idx, candidate.entry.trim());
+      return;
+    }
+    const uri = candidateUri(candidate);
+    if (!uri) {
+      setError(`Could not find a reachable address for ${candidate.name}.`);
+      return;
+    }
+    if (adapter.resolveGuardian) {
+      await resolveSlot(idx, uri);
+    } else {
+      setSlot(idx, uri);
+    }
+  };
+
   const saveGuardians = () => {
     const cleaned = slots.map(s => s.trim());
     if (cleaned.some(s => !s)) {
       setError('Enter all three guardian entries first.');
+      setConfirmAttempt(n => n + 1);
       return;
     }
     void runAction(async () => {
@@ -258,9 +340,13 @@ export function ChannelRecoveryPanel({
           recoveryMode: targetMode,
           recoveryGuardians: cleaned,
         });
+        const refreshed = await load(true);
+        if (targetMode === 'quorum' && refreshed && refreshed.mode !== 'quorum') {
+          throw new Error('Quorum mode did not activate on this wallet. Check that at least 2 of 3 guardians are reachable.');
+        }
         setNotice(
           targetMode === 'quorum'
-            ? 'Quorum Guardians enabled. Every channel update now commits to 2 of 3 guardians before sending.'
+            ? 'Quorum Guardians are active. Every channel update commits to 2 of 3 guardians before sending.'
             : 'Async Guardians enabled for this wallet.',
         );
       }
@@ -269,6 +355,18 @@ export function ChannelRecoveryPanel({
         setRotating(false);
       }
       haptics.success();
+    });
+  };
+
+  const upgradeAsyncToQuorum = () => {
+    void runAction(async () => {
+      await adapter.updateRecoverySettings({ recoveryMode: 'quorum' });
+      const refreshed = await load(true);
+      if (refreshed && refreshed.mode !== 'quorum') {
+        throw new Error('Quorum mode did not activate. Verify at least 2 of 3 guardians are online.');
+      }
+      haptics.success();
+      setNotice('Upgraded to strict Quorum Guardians (2-of-3). Restored channels will resume live.');
     });
   };
 
@@ -331,17 +429,41 @@ export function ChannelRecoveryPanel({
         </Note>
       ) : null}
 
-      {status.importPending && !canAdoptCapsuleGuardians ? (
-        <Note tone="pending" glyph="restore">
-          {status.autoApply.phase === 'settling'
-            ? 'Backup received from primary node. Verifying latest checkpoint...'
-            : status.autoApply.phase === 'applying'
-              ? 'Installing recovered channel balances from primary node...'
-              : status.autoApply.phase === 'refused'
-                ? status.autoApply.lastReason ||
-                  'Automatic peer recovery could not install this backup safely.'
-                : 'Waiting for the primary node to return your encrypted channel backup...'}
-        </Note>
+      {status.autoApply.phase === 'refused' ? (
+        <Section>
+          <Note tone="warning" glyph="alert">
+            {status.autoApply.lastReason ||
+              'Automatic peer recovery could not install this backup safely.'}
+          </Note>
+          {status.importPending ? (
+            <Action
+              label="Continue without channel backup"
+              glyph="check"
+              tone="quiet"
+              busy={busy}
+              onPress={continueWithoutPeerBackup}
+            />
+          ) : null}
+        </Section>
+      ) : waitingForPeerBackup && !canAdoptCapsuleGuardians ? (
+        <Section>
+          <Note tone="pending" glyph="restore">
+            {status.autoApply.phase === 'settling'
+              ? 'Backup received from primary node. Verifying latest checkpoint...'
+              : status.autoApply.phase === 'applying'
+                ? 'Installing recovered channel balances from primary node...'
+                : 'Waiting for the primary node to return your encrypted channel backup. If this recovery phrase never had a channel with this primary, you can continue without waiting.'}
+          </Note>
+          {status.importPending ? (
+            <Action
+              label="Continue without channel backup"
+              glyph="check"
+              tone="quiet"
+              busy={busy}
+              onPress={continueWithoutPeerBackup}
+            />
+          ) : null}
+        </Section>
       ) : null}
 
       {canAdoptCapsuleGuardians || guardianRestoreReady ? (
@@ -352,6 +474,7 @@ export function ChannelRecoveryPanel({
               : 'Your 3 Quorum Guardians hold existing channel state for this recovery phrase. Confirm below to fence any old device and resume live channels.'}
           </Note>
           <HoldConfirm
+            key={`guardian-restore-${confirmAttempt}`}
             label="Hold to restore live channels"
             hint="Takes over the guardian writer epoch, fences any previous device, and resumes spending and receiving on existing channels"
             onCommit={commitLiveGuardianRestore}
@@ -372,10 +495,32 @@ export function ChannelRecoveryPanel({
             }). Apply it to restore channel balances without force-closing.`}
           </Note>
           <HoldConfirm
+            key={`capsule-restore-${confirmAttempt}`}
             label="Hold to apply primary node backup"
             hint="Installs the recovered channel state from the primary node"
             onCommit={commitCapsuleRestore}
           />
+        </Section>
+      ) : null}
+
+      {status.revokedChannels.length > 0 ? (
+        <Section>
+          <Note tone="error" glyph="alert">
+            {`${status.revokedChannels.length} channel${
+              status.revokedChannels.length === 1 ? ' has' : 's have'
+            } a newer state on the peer than this local backup. Local broadcast is blocked for safety while waiting for the peer to close and return your latest balance on-chain.`}
+          </Note>
+          {status.revokedChannels.map(channel => (
+            <Line
+              key={channel.channelId}
+              label={`Channel ${shortId(channel.channelId)}`}
+              value={
+                channel.localBalanceSats !== undefined
+                  ? `${formatSats(channel.localBalanceSats)} (waiting for peer close)`
+                  : 'Waiting for peer close'
+              }
+            />
+          ))}
         </Section>
       ) : null}
 
@@ -384,7 +529,7 @@ export function ChannelRecoveryPanel({
           <Note tone="warning" glyph="bolt">
             {`${status.heldChannels.length} restored channel${
               status.heldChannels.length === 1 ? ' is' : 's are'
-            } held because peer storage or a backup file cannot prove latest state without Quorum Guardians. Your balance is preserved, but new sends and receives are paused until the channel is cooperatively closed and reopened.`}
+            } held because peer storage or a backup file cannot prove latest state without Quorum Guardians. Your balance is preserved, but new sends and receives are paused until the channel is cooperatively closed.`}
           </Note>
           {status.heldChannels.map(channel => (
             <View key={channel.channelId} style={styles.channelCard}>
@@ -401,11 +546,14 @@ export function ChannelRecoveryPanel({
                   <Line label="Returns to this wallet" value={formatSats(closeQuote.payoutSats)} />
                   <Line label="Estimated close fee" value={formatSats(closeQuote.feeSats)} />
                   <Note tone="warning" glyph="alert">
-                    Closing accepts that a peer could hold a newer state than this backup. Funds return to this wallet so Chicory can open a fresh spendable channel automatically.
+                    {closeQuote.payoutSats >= CHANNELIZATION_FLOOR_SATS
+                      ? 'Closing uses this backup allocation and could give up payments received after this backup was saved. Funds return to your wallet so Chicory can open a fresh spendable channel automatically.'
+                      : 'Closing uses this backup allocation and could give up payments received after this backup was saved. Funds return to your on-chain balance (below the 25,000 sat automatic channel floor).'}
                   </Note>
                   <HoldConfirm
-                    label="Hold to close and reopen channel"
-                    hint="Cooperatively closes this held channel back to your own wallet address"
+                    key={`close-${channel.channelId}-${confirmAttempt}`}
+                    label="Hold to close held channel"
+                    hint="Cooperatively closes this held channel back to your own wallet"
                     onCommit={commitSelfClose}
                   />
                   <Link
@@ -487,15 +635,10 @@ export function ChannelRecoveryPanel({
                 <Body>Local guardians hosted on this device:</Body>
                 {candidates.map(candidate => (
                   <Link
-                    key={candidate.entry}
+                    key={candidate.id}
                     label={`Use ${candidate.name} (${candidate.network})`}
-                    disabled={busy}
-                    onPress={() => {
-                      const emptyIndex = slots.findIndex(s => !s.trim());
-                      if (emptyIndex >= 0 && emptyIndex <= 2) {
-                        setSlot(emptyIndex as 0 | 1 | 2, candidate.entry);
-                      }
-                    }}
+                    disabled={busy || resolvingSlot !== null || slots.every(s => s.trim().length > 0)}
+                    onPress={() => void pickCandidate(candidate)}
                   />
                 ))}
               </View>
@@ -511,13 +654,36 @@ export function ChannelRecoveryPanel({
               />
             ) : null}
 
-            <Action
-              label={rotating ? 'Rotate guardian set' : 'Enable Quorum Guardians'}
-              glyph="shield"
-              busy={busy}
-              disabled={slots.some(s => !s.trim())}
-              onPress={saveGuardians}
-            />
+            {!rotating && targetMode === 'quorum' ? (
+              <>
+                <Note tone="warning" glyph="alert">
+                  Strict quorum is permanent for this wallet and cannot be downgraded later. At least 2 of your 3 guardians must stay reachable for channel updates.
+                </Note>
+                {slots.every(s => s.trim().length > 0) ? (
+                  <HoldConfirm
+                    key={`enable-quorum-${confirmAttempt}`}
+                    label="Hold to enable Quorum Guardians"
+                    hint="Permanently enables strict 2-of-3 Quorum Guardians on this wallet"
+                    onCommit={saveGuardians}
+                  />
+                ) : (
+                  <Action
+                    label="Enter all 3 guardians to continue"
+                    glyph="shield"
+                    disabled
+                    onPress={() => {}}
+                  />
+                )}
+              </>
+            ) : (
+              <Action
+                label={rotating ? 'Rotate guardian set' : 'Enable Async Guardians'}
+                glyph="shield"
+                busy={busy}
+                disabled={slots.some(s => !s.trim())}
+                onPress={saveGuardians}
+              />
+            )}
             <Link
               label="Cancel"
               disabled={busy}
@@ -530,7 +696,7 @@ export function ChannelRecoveryPanel({
           </View>
         ) : (
           <View style={styles.stack}>
-            {status.mode !== 'quorum' ? (
+            {!hasPinnedGuardians ? (
               <Action
                 label="Set up Quorum Guardians (2-of-3)"
                 glyph="shield"
@@ -542,19 +708,36 @@ export function ChannelRecoveryPanel({
                   setEditingGuardians(true);
                 }}
               />
-            ) : status.guardianRotationAvailable !== false && adapter.rotateGuardians ? (
-              <Action
-                label="Rotate guardians"
-                glyph="refresh"
-                tone="quiet"
-                busy={busy}
-                onPress={() => {
-                  setRotating(true);
-                  setSlots(['', '', '']);
-                  setEditingGuardians(true);
-                }}
-              />
-            ) : null}
+            ) : (
+              <>
+                {status.mode === 'async-remote' ? (
+                  <Section>
+                    <Note tone="warning" glyph="alert">
+                      Upgrading to strict quorum is permanent for this wallet and keeps your existing 3 pinned guardians.
+                    </Note>
+                    <HoldConfirm
+                      key={`upgrade-quorum-${confirmAttempt}`}
+                      label="Hold to upgrade to strict quorum"
+                      hint="Permanently upgrades this wallet from async to strict 2-of-3 quorum using your existing guardians"
+                      onCommit={upgradeAsyncToQuorum}
+                    />
+                  </Section>
+                ) : null}
+                {status.guardianRotationAvailable !== false && adapter.rotateGuardians ? (
+                  <Action
+                    label="Rotate guardians"
+                    glyph="refresh"
+                    tone="quiet"
+                    busy={busy}
+                    onPress={() => {
+                      setRotating(true);
+                      setSlots(['', '', '']);
+                      setEditingGuardians(true);
+                    }}
+                  />
+                ) : null}
+              </>
+            )}
           </View>
         )}
 

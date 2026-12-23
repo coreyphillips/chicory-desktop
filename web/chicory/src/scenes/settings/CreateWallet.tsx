@@ -408,8 +408,8 @@ export function CreateWalletScreen({
           {autoApplyAvailable && !useGuardians ? (
             <Section>
               <Toggle
-                label="Restore channels from primary node"
-                accessibilityLabel="Ask the primary node for your encrypted channel backup on restore"
+                label="Previous device is stopped (restore channels from primary node)"
+                accessibilityLabel="Confirm the previous device is stopped and ask the primary node for your encrypted channel backup on restore"
                 value={restoreChannels}
                 disabled={busy}
                 onValueChange={setRestoreChannels}

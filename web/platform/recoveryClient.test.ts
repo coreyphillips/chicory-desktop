@@ -73,11 +73,8 @@ test('desktop recovery adapter adopts capsule guardians, runs guardian restore, 
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
     calls.push({ path, method, body });
 
-    if (path.endsWith('/api/address?fresh=true')) {
-      return jsonResponse({ address: 'bcrt1qdesktopreturn000000000000000000000' });
-    }
     if (path.endsWith('/api/channel/close-quote')) {
-      return jsonResponse({ localBalanceSats: 150000, feeSats: 600, payoutSats: 149400 });
+      return jsonResponse({ amountSats: 149400, feeSats: 600, networkFeeSats: 600, feeEstimated: true });
     }
     if (path.endsWith('/api/channel/close')) {
       return jsonResponse({ txid: 'ee'.repeat(32) });
@@ -89,17 +86,26 @@ test('desktop recovery adapter adopts capsule guardians, runs guardian restore, 
   };
 
   const client = new UmbrelWalletClient({ walletId: 'w-desk', fetch: fakeFetch });
-  await client.adoptCapsuleGuardians('quorum');
+  const restored = await client.adoptAndRestoreCapsuleGuardians('quorum');
   assert.equal(calls[0].path, '/api/wallets/w-desk/recovery/adopt-capsule-guardians');
   assert.deepEqual(calls[0].body, { mode: 'quorum' });
-
-  const restored = await client.restoreFromGuardians();
   assert.equal(restored.exact, true);
+  assert.equal(calls[1].path, '/wallets/w-desk/api/recovery/restore');
   assert.deepEqual(calls[1].body, { confirm: true });
 
   const quote = await client.quoteSelfClose('cd'.repeat(32));
   assert.equal(quote.payoutSats, 149400);
+  assert.equal(quote.feeSats, 600);
+  assert.equal(quote.localSats, 150000);
+  assert.deepEqual(calls[2].body, {
+    channelId: 'cd'.repeat(32),
+    acceptStaleStateRisk: true,
+  });
 
-  const closed = await client.executeSelfClose('cd'.repeat(32), quote.address);
+  const closed = await client.executeSelfClose('cd'.repeat(32));
   assert.equal(closed.txid, 'ee'.repeat(32));
+  assert.deepEqual(calls[3].body, {
+    channelId: 'cd'.repeat(32),
+    acceptStaleStateRisk: true,
+  });
 });

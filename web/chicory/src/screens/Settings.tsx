@@ -106,7 +106,9 @@ import {
   NetworkChoice,
   Note,
   Row,
+  Section,
   SettingsNetwork,
+  Toggle,
   nodeAddressText,
   testNetwork,
   unbroken,
@@ -872,15 +874,172 @@ function ErasePanel({
  * to save it and writes it; the page never holds the file. The passphrase is
  * cleared once the backup is saved.
  */
+type DesktopCloudStatus = {
+  enabled: boolean;
+  provider: 'folder' | 'webdav';
+  folderPath: string;
+  url: string;
+  username: string;
+  hasPassword: boolean;
+  hasPassphrase: boolean;
+  autoSync: boolean;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  lastWalletCount: number;
+  detectedFolders: Array<{ label: string; path: string }>;
+};
+
+async function desktopCloudApi<T>(
+  path: string,
+  method: 'GET' | 'PUT' | 'POST',
+  body?: Record<string, unknown>,
+): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    cache: 'no-store',
+    credentials: 'same-origin',
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const packet = (await res.json().catch(() => null)) as
+    | { ok?: boolean; result?: T; error?: { message?: string } }
+    | null;
+  if (!res.ok || !packet || packet.ok === false) {
+    throw new Error(packet?.error?.message || 'Could not update cloud backup.');
+  }
+  return packet.result as T;
+}
+
 function FullBackupPanel() {
   const [passphrase, setPassphrase] = useState('');
   const [repeat, setRepeat] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
+
+  // Opt-in automatic encrypted cloud backup (synced folder or WebDAV / Nextcloud).
+  const [cloud, setCloud] = useState<DesktopCloudStatus | null>(null);
+  const [showCloud, setShowCloud] = useState(false);
+  const [cloudProvider, setCloudProvider] = useState<'folder' | 'webdav'>('folder');
+  const [cloudFolder, setCloudFolder] = useState('');
+  const [cloudUrl, setCloudUrl] = useState('');
+  const [cloudUser, setCloudUser] = useState('');
+  const [cloudPassword, setCloudPassword] = useState('');
+  const [cloudPassphrase, setCloudPassphrase] = useState('');
+  const [cloudRepeat, setCloudRepeat] = useState('');
+  const [cloudAutoSync, setCloudAutoSync] = useState(true);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudNotice, setCloudNotice] = useState('');
+  const [cloudError, setCloudError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    desktopCloudApi<DesktopCloudStatus>('/api/backup/cloud', 'GET')
+      .then(st => {
+        if (!active) return;
+        setCloud(st);
+        setCloudProvider(st.provider);
+        setCloudFolder(st.folderPath || st.detectedFolders[0]?.path || '');
+        setCloudUrl(st.url || '');
+        setCloudUser(st.username || '');
+        setCloudAutoSync(st.autoSync !== false);
+        if (st.enabled) setShowCloud(true);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const b = words.fullBackup;
   const short = [...passphrase.normalize('NFKC')].length < FULL_BACKUP_MIN_PASSPHRASE;
   const mismatch = repeat.length > 0 && repeat !== passphrase;
+  const cloudPassShort =
+    cloudPassphrase.length > 0 &&
+    [...cloudPassphrase.normalize('NFKC')].length < FULL_BACKUP_MIN_PASSPHRASE;
+  const cloudPassMismatch = cloudRepeat.length > 0 && cloudRepeat !== cloudPassphrase;
+  const cloudNeedsPass = !cloud?.hasPassphrase || cloudPassphrase.length > 0;
+  const cloudReady =
+    (cloudProvider === 'folder' ? cloudFolder.trim().length > 0 : cloudUrl.trim().length > 0) &&
+    (!cloudNeedsPass ||
+      ([...cloudPassphrase.normalize('NFKC')].length >= FULL_BACKUP_MIN_PASSPHRASE &&
+        cloudRepeat === cloudPassphrase));
+
+  const saveCloudConfig = async () => {
+    if (cloudBusy) return;
+    setCloudBusy(true);
+    setCloudError('');
+    setCloudNotice('');
+    try {
+      const confirmed = await duringSystemPrompt(() => requireUnlock(b.prompt));
+      if (!confirmed) throw new Error(b.unconfirmed);
+      const next = await desktopCloudApi<DesktopCloudStatus>('/api/backup/cloud', 'PUT', {
+        enabled: true,
+        provider: cloudProvider,
+        ...(cloudProvider === 'folder'
+          ? { folderPath: cloudFolder.trim() }
+          : {
+              url: cloudUrl.trim(),
+              username: cloudUser.trim(),
+              ...(cloudPassword ? { password: cloudPassword } : {}),
+            }),
+        ...(cloudPassphrase ? { passphrase: cloudPassphrase } : {}),
+        autoSync: cloudAutoSync,
+        syncNow: true,
+      });
+      setCloud(next);
+      setCloudPassword('');
+      setCloudPassphrase('');
+      setCloudRepeat('');
+      setCloudNotice(
+        next.lastSyncAt
+          ? 'Encrypted cloud backup enabled and synced.'
+          : 'Encrypted cloud backup saved.',
+      );
+      haptics.success();
+    } catch (reason) {
+      setCloudError(reason instanceof Error ? reason.message : 'Could not save cloud backup.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const syncCloudNow = async () => {
+    if (cloudBusy) return;
+    setCloudBusy(true);
+    setCloudError('');
+    setCloudNotice('');
+    try {
+      const next = await desktopCloudApi<DesktopCloudStatus>('/api/backup/cloud/sync', 'POST', {});
+      setCloud(next);
+      setCloudNotice(`Encrypted backup synced (${next.lastWalletCount} wallet(s)).`);
+      haptics.success();
+    } catch (reason) {
+      setCloudError(reason instanceof Error ? reason.message : 'Cloud backup sync failed.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const disableCloud = async () => {
+    if (cloudBusy) return;
+    setCloudBusy(true);
+    setCloudError('');
+    setCloudNotice('');
+    try {
+      const next = await desktopCloudApi<DesktopCloudStatus>('/api/backup/cloud', 'PUT', {
+        enabled: false,
+        clearSecrets: true,
+      });
+      setCloud(next);
+      setCloudNotice('Automatic encrypted cloud backup turned off.');
+    } catch (reason) {
+      setCloudError(reason instanceof Error ? reason.message : 'Could not disable cloud backup.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
   return (
     <>
       <Note tone="warning" focus>
@@ -940,6 +1099,153 @@ function FullBackupPanel() {
           }
         }}
       />
+
+      {cloud ? (
+        <Section>
+          <Link
+            label={
+              showCloud
+                ? 'Hide automatic cloud backup'
+                : cloud.enabled
+                  ? 'Automatic cloud backup (On)'
+                  : 'Set up automatic encrypted cloud backup'
+            }
+            disabled={cloudBusy}
+            onPress={() => setShowCloud(v => !v)}
+          />
+          {showCloud ? (
+            <>
+              <Note tone="info" glyph="shield">
+                Automatically writes a passphrase-encrypted .chicory backup to your chosen cloud folder (iCloud Drive, Dropbox, Google Drive, Nextcloud) or WebDAV server. Only encrypted ciphertext ever leaves this computer.
+              </Note>
+              {cloud.enabled ? (
+                <>
+                  <Line
+                    label="Cloud sync"
+                    value={
+                      cloud.lastSyncAt
+                        ? `Synced ${new Date(cloud.lastSyncAt).toLocaleString()}`
+                        : 'Enabled'
+                    }
+                  />
+                  {cloud.lastError ? <Note tone="error">{cloud.lastError}</Note> : null}
+                  <Action
+                    label="Back up to cloud now"
+                    glyph="refresh"
+                    tone="quiet"
+                    busy={cloudBusy}
+                    onPress={() => void syncCloudNow()}
+                  />
+                  <Link
+                    label="Turn off automatic cloud backup"
+                    disabled={cloudBusy}
+                    onPress={() => void disableCloud()}
+                  />
+                </>
+              ) : null}
+              <Toggle
+                label="Use WebDAV / Nextcloud URL instead of synced folder"
+                accessibilityLabel="Switch cloud backup destination between a local synced cloud folder and a WebDAV URL"
+                value={cloudProvider === 'webdav'}
+                disabled={cloudBusy}
+                onValueChange={next => setCloudProvider(next ? 'webdav' : 'folder')}
+              />
+              {cloudProvider === 'folder' ? (
+                <>
+                  <Field
+                    label="Synced cloud folder path"
+                    value={cloudFolder}
+                    onChangeText={setCloudFolder}
+                    mono
+                    autoCapitalize="none"
+                    editable={!cloudBusy}
+                    placeholder="~/Library/Mobile Documents/com~apple~CloudDocs/Chicory"
+                  />
+                  {cloud.detectedFolders.length > 0 ? (
+                    <>
+                      {cloud.detectedFolders.map(item => (
+                        <Link
+                          key={item.path}
+                          label={`Use ${item.label}`}
+                          disabled={cloudBusy}
+                          onPress={() => setCloudFolder(item.path)}
+                        />
+                      ))}
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <Field
+                    label="Nextcloud or WebDAV URL"
+                    value={cloudUrl}
+                    onChangeText={setCloudUrl}
+                    mono
+                    autoCapitalize="none"
+                    editable={!cloudBusy}
+                    placeholder="https://cloud.example/remote.php/dav/files/user/Chicory/"
+                  />
+                  <Field
+                    label="Username (optional)"
+                    value={cloudUser}
+                    onChangeText={setCloudUser}
+                    autoCapitalize="none"
+                    editable={!cloudBusy}
+                  />
+                  <Field
+                    label={cloud.hasPassword ? 'App password (leave blank to keep saved)' : 'App password (optional)'}
+                    value={cloudPassword}
+                    onChangeText={setCloudPassword}
+                    secureTextEntry
+                    autoCapitalize="none"
+                    editable={!cloudBusy}
+                  />
+                </>
+              )}
+              <Field
+                label={
+                  cloud.hasPassphrase
+                    ? 'Backup encryption passphrase (leave blank to keep saved)'
+                    : 'Backup encryption passphrase (12+ characters)'
+                }
+                value={cloudPassphrase}
+                onChangeText={setCloudPassphrase}
+                secureTextEntry
+                autoCapitalize="none"
+                editable={!cloudBusy}
+              />
+              {cloudNeedsPass ? (
+                <Field
+                  label="Confirm cloud backup passphrase"
+                  value={cloudRepeat}
+                  onChangeText={setCloudRepeat}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  editable={!cloudBusy}
+                />
+              ) : null}
+              <Toggle
+                label="Auto-sync when wallets or guardians change"
+                accessibilityLabel="Automatically update the encrypted cloud backup when wallet settings or guardians change"
+                value={cloudAutoSync}
+                disabled={cloudBusy}
+                onValueChange={setCloudAutoSync}
+              />
+              {cloudPassShort ? <Note>{b.short}</Note> : null}
+              {cloudPassMismatch ? <Note tone="error">{b.mismatch}</Note> : null}
+              {cloudError ? <Note tone="error">{cloudError}</Note> : null}
+              {cloudNotice ? <Note tone="success">{cloudNotice}</Note> : null}
+              <Action
+                label={cloud.enabled ? 'Save cloud backup settings' : 'Enable and sync cloud backup'}
+                glyph="shield"
+                busy={cloudBusy}
+                disabled={!cloudReady}
+                onPress={() => void saveCloudConfig()}
+              />
+            </>
+          ) : null}
+        </Section>
+      ) : null}
     </>
   );
 }
@@ -1397,6 +1703,9 @@ export function SettingsScreen({
   const recoveryAdapter = useMemo(() => recoveryAdapterOf(client), [client]);
   const [recoveryInfo, setRecoveryInfo] = useState<DetailedRecoveryStatus | null>(null);
   useEffect(() => {
+    setRecoveryInfo(null);
+  }, [snapshot.wallet.id]);
+  useEffect(() => {
     if (!recoveryAdapter) {
       setRecoveryInfo(null);
       return;
@@ -1414,15 +1723,19 @@ export function SettingsScreen({
   }, [recoveryAdapter, snapshot.wallet.id, snapshot.updatedAt]);
   const channelRecovery = !!recoveryAdapter;
   const recoveryAttention = recoveryNeedsAttention(recoveryInfo);
-  const recoveryValue = recoveryAttention
-    ? recoveryInfo?.importPending
-      ? 'Restoring...'
-      : 'Action needed'
-    : recoveryInfo?.mode === 'quorum'
-      ? 'Quorum 2-of-3'
-      : recoveryInfo?.mode === 'async-remote'
-        ? 'Async 2-of-3'
-        : 'Peer storage';
+  const recoveryValue = !recoveryInfo
+    ? undefined
+    : recoveryAttention
+      ? recoveryInfo.importPending
+        ? 'Restoring...'
+        : 'Action needed'
+      : recoveryInfo.mode === 'quorum'
+        ? 'Quorum 2-of-3'
+        : recoveryInfo.mode === 'async-remote'
+          ? 'Async 2-of-3'
+          : recoveryInfo.mode === 'off'
+            ? 'Off'
+            : 'Peer storage';
   const items = useMemo(
     () =>
       hubItems({
