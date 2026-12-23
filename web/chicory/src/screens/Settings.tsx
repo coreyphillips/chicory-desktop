@@ -881,7 +881,6 @@ type DesktopCloudStatus = {
   url: string;
   username: string;
   hasPassword: boolean;
-  hasPassphrase: boolean;
   autoSync: boolean;
   lastSyncAt: string | null;
   lastError: string | null;
@@ -917,7 +916,7 @@ function FullBackupPanel() {
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
 
-  // Opt-in automatic encrypted cloud backup (synced folder or WebDAV / Nextcloud).
+  // Opt-in seed-encrypted automatic cloud backup (synced folder or WebDAV / Nextcloud): no extra password.
   const [cloud, setCloud] = useState<DesktopCloudStatus | null>(null);
   const [showCloud, setShowCloud] = useState(false);
   const [cloudProvider, setCloudProvider] = useState<'folder' | 'webdav'>('folder');
@@ -925,8 +924,6 @@ function FullBackupPanel() {
   const [cloudUrl, setCloudUrl] = useState('');
   const [cloudUser, setCloudUser] = useState('');
   const [cloudPassword, setCloudPassword] = useState('');
-  const [cloudPassphrase, setCloudPassphrase] = useState('');
-  const [cloudRepeat, setCloudRepeat] = useState('');
   const [cloudAutoSync, setCloudAutoSync] = useState(true);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudNotice, setCloudNotice] = useState('');
@@ -954,16 +951,8 @@ function FullBackupPanel() {
   const b = words.fullBackup;
   const short = [...passphrase.normalize('NFKC')].length < FULL_BACKUP_MIN_PASSPHRASE;
   const mismatch = repeat.length > 0 && repeat !== passphrase;
-  const cloudPassShort =
-    cloudPassphrase.length > 0 &&
-    [...cloudPassphrase.normalize('NFKC')].length < FULL_BACKUP_MIN_PASSPHRASE;
-  const cloudPassMismatch = cloudRepeat.length > 0 && cloudRepeat !== cloudPassphrase;
-  const cloudNeedsPass = !cloud?.hasPassphrase || cloudPassphrase.length > 0;
   const cloudReady =
-    (cloudProvider === 'folder' ? cloudFolder.trim().length > 0 : cloudUrl.trim().length > 0) &&
-    (!cloudNeedsPass ||
-      ([...cloudPassphrase.normalize('NFKC')].length >= FULL_BACKUP_MIN_PASSPHRASE &&
-        cloudRepeat === cloudPassphrase));
+    cloudProvider === 'folder' ? cloudFolder.trim().length > 0 : cloudUrl.trim().length > 0;
 
   const saveCloudConfig = async () => {
     if (cloudBusy) return;
@@ -983,18 +972,15 @@ function FullBackupPanel() {
               username: cloudUser.trim(),
               ...(cloudPassword ? { password: cloudPassword } : {}),
             }),
-        ...(cloudPassphrase ? { passphrase: cloudPassphrase } : {}),
         autoSync: cloudAutoSync,
         syncNow: true,
       });
       setCloud(next);
       setCloudPassword('');
-      setCloudPassphrase('');
-      setCloudRepeat('');
       setCloudNotice(
         next.lastSyncAt
-          ? 'Encrypted cloud backup enabled and synced.'
-          : 'Encrypted cloud backup saved.',
+          ? 'Seed-encrypted cloud backup enabled and synced. No extra password needed.'
+          : 'Seed-encrypted cloud backup saved.',
       );
       haptics.success();
     } catch (reason) {
@@ -1116,7 +1102,7 @@ function FullBackupPanel() {
           {showCloud ? (
             <>
               <Note tone="info" glyph="shield">
-                Automatically writes a passphrase-encrypted .chicory backup to your chosen cloud folder (iCloud Drive, Dropbox, Google Drive, Nextcloud) or WebDAV server. Only encrypted ciphertext ever leaves this computer.
+                Automatically writes a seed-encrypted backup (your primaries, Quorum Guardian credentials, static channel backups, and notes) to your chosen cloud folder (iCloud Drive, Dropbox, Google Drive, Nextcloud) or WebDAV server. Encrypted with a key derived from each wallet's recovery phrase so you never need a second password, and your seed phrase is never stored in the cloud.
               </Note>
               {cloud.enabled ? (
                 <>
@@ -1202,28 +1188,6 @@ function FullBackupPanel() {
                   />
                 </>
               )}
-              <Field
-                label={
-                  cloud.hasPassphrase
-                    ? 'Backup encryption passphrase (leave blank to keep saved)'
-                    : 'Backup encryption passphrase (12+ characters)'
-                }
-                value={cloudPassphrase}
-                onChangeText={setCloudPassphrase}
-                secureTextEntry
-                autoCapitalize="none"
-                editable={!cloudBusy}
-              />
-              {cloudNeedsPass ? (
-                <Field
-                  label="Confirm cloud backup passphrase"
-                  value={cloudRepeat}
-                  onChangeText={setCloudRepeat}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  editable={!cloudBusy}
-                />
-              ) : null}
               <Toggle
                 label="Auto-sync when wallets or guardians change"
                 accessibilityLabel="Automatically update the encrypted cloud backup when wallet settings or guardians change"
@@ -1231,8 +1195,6 @@ function FullBackupPanel() {
                 disabled={cloudBusy}
                 onValueChange={setCloudAutoSync}
               />
-              {cloudPassShort ? <Note>{b.short}</Note> : null}
-              {cloudPassMismatch ? <Note tone="error">{b.mismatch}</Note> : null}
               {cloudError ? <Note tone="error">{cloudError}</Note> : null}
               {cloudNotice ? <Note tone="success">{cloudNotice}</Note> : null}
               <Action

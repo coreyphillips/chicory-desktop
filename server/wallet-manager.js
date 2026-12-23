@@ -47,6 +47,7 @@ const {
 	backupFilename
 } = require('./backup');
 const fullBackup = require('./full-backup');
+const seedBackup = require('./seed-backup');
 const { CloudBackupStore } = require('./cloud-backup');
 const {
 	engineVersion,
@@ -3283,31 +3284,178 @@ class WalletManager {
 		return status;
 	}
 
-	async syncCloudBackupNow() {
-		const passphrase = this.cloudBackup.passphrase();
-		if (!passphrase) {
-			throw httpError(409, 'CLOUD_NOT_CONFIGURED', 'Configure cloud backup and set a passphrase first.');
+	_buildSeedBackupItem(record) {
+		const p = this.paths(record.id);
+		const mnemonic = fs.readFileSync(p.mnemonicFile, 'utf8').trim();
+		const optionalText = (file) => {
+			try {
+				return fs.readFileSync(file, 'utf8').trim() || undefined;
+			} catch {
+				return undefined;
+			}
+		};
+		const optionalBase64 = (file) => {
+			try {
+				return fs.readFileSync(file).toString('base64');
+			} catch {
+				return undefined;
+			}
+		};
+		const scb = optionalText(path.join(p.data, 'channels.scb'));
+		let recoveryGuardianEntries;
+		try {
+			const cfg = JSON.parse(fs.readFileSync(this._guardianConfigPath(p), 'utf8'));
+			if (Array.isArray(cfg?.recoveryGuardians) && cfg.recoveryGuardians.length > 0) {
+				recoveryGuardianEntries = cfg.recoveryGuardians;
+			}
+		} catch {}
+		const history = {};
+		for (const name of fullBackup.HISTORY_FILES) {
+			const content = optionalBase64(path.join(p.base, name));
+			if (content !== undefined) history[name] = content;
 		}
-		const { archive, walletCount } = await this.exportFullBackup({ passphrase });
-		return this.cloudBackup.upload(archive, walletCount);
+		const payload = {
+			kind: seedBackup.KIND,
+			format: seedBackup.FORMAT,
+			createdAt: nowIso(),
+			app: config.appVersion,
+			engine: this.engineVersion,
+			wallet: {
+				id: record.id,
+				name: record.name,
+				network: record.network,
+				lfbw: record.lfbw,
+				recovery: record.recovery,
+				electrum: record.electrum,
+				...(recoveryGuardianEntries ? { recoveryGuardianEntries } : {}),
+				...(scb ? { scb } : {}),
+				...(Object.keys(history).length > 0 ? { history } : {})
+			}
+		};
+		return {
+			filename: seedBackup.cloudFilenameForWallet(mnemonic, record.network),
+			archive: seedBackup.sealSeedBackup(payload, mnemonic)
+		};
 	}
 
-	async inspectCloudBackup({ provider, folderPath, url, username, password, passphrase } = {}) {
-		const archive = await this.cloudBackup.download({ provider, folderPath, url, username, password });
-		const secret = passphrase || this.cloudBackup.passphrase();
-		return this.inspectFullBackup({ passphrase: secret, archive });
+	async syncCloudBackupNow() {
+		const records = this.registry.list();
+		if (!records.length) throw httpError(409, 'NO_WALLETS', 'There are no wallets to back up.');
+		const items = records.map((rec) => this._buildSeedBackupItem(rec));
+		return this.cloudBackup.uploadFiles(items);
 	}
 
-	async restoreCloudBackup({ provider, folderPath, url, username, password, passphrase } = {}) {
-		const archive = await this.cloudBackup.download({ provider, folderPath, url, username, password });
-		const secret = passphrase || this.cloudBackup.passphrase();
-		return this.restoreFullBackup({ passphrase: secret, archive });
+	async inspectCloudBackup({ provider, folderPath, url, username, password, mnemonic, network } = {}) {
+		const net = this._validateNetwork(network || this.settings.get().defaultNetwork || 'mainnet');
+		const filename = seedBackup.cloudFilenameForWallet(mnemonic, net);
+		const archive = await this.cloudBackup.downloadFile(filename, { provider, folderPath, url, username, password });
+		const payload = seedBackup.openSeedBackup(archive, mnemonic);
+		const wallet = payload.wallet;
+		const existing = this._identities();
+		const seedHash = seedDigest(mnemonic);
+		const here = existing.find((w) => w.id === wallet.id);
+		const twin = existing.find((w) => w.id !== wallet.id && (!w.network || w.network === wallet.network) && w.seedHash === seedHash);
+		return {
+			kind: payload.kind,
+			createdAt: payload.createdAt,
+			app: payload.app,
+			engine: payload.engine,
+			wallets: [
+				{
+					id: wallet.id,
+					name: wallet.name || wallet.id,
+					network: wallet.network,
+					action: here ? 'present' : twin ? 'duplicate' : 'restore',
+					duplicateOf: twin ? { id: twin.id, name: twin.name } : null
+				}
+			]
+		};
+	}
+
+	async restoreCloudBackup({ provider, folderPath, url, username, password, mnemonic, network } = {}) {
+		if (this.registry.loadError) {
+			throw httpError(409, 'REGISTRY_UNREADABLE', 'The wallet list here could not be read, and it will not be written over. Repair or remove it first.');
+		}
+		const net = this._validateNetwork(network || this.settings.get().defaultNetwork || 'mainnet');
+		const filename = seedBackup.cloudFilenameForWallet(mnemonic, net);
+		const archive = await this.cloudBackup.downloadFile(filename, { provider, folderPath, url, username, password });
+		const payload = seedBackup.openSeedBackup(archive, mnemonic);
+		const wallet = payload.wallet;
+		const existing = this._identities();
+		const seedHash = seedDigest(mnemonic);
+		const here = existing.find((w) => w.id === wallet.id);
+		if (here) {
+			return { createdAt: payload.createdAt, restored: [], failed: [], skipped: [{ id: wallet.id, name: wallet.name || wallet.id, network: wallet.network }] };
+		}
+		const twin = existing.find((w) => (!w.network || w.network === wallet.network) && w.seedHash === seedHash);
+		if (twin) {
+			throw httpError(409, 'DUPLICATE_NODE_ID', `This computer already holds "${twin.name}" with the same recovery phrase on ${wallet.network}.`);
+		}
+		const id = wallet.id || crypto.randomUUID();
+		const p = this.paths(id);
+		const port = await this._reservePort();
+		const nodeFs = require('node:fs');
+		try {
+			nodeFs.rmSync(p.base, { recursive: true, force: true });
+			for (const dir of [p.home, p.data, p.secrets]) nodeFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+			this._writeSecret(p.mnemonicFile, { data: Buffer.from(seedBackup.normalizeMnemonic(mnemonic)) });
+			this._writeSecret(p.tokenFile, { data: Buffer.from(crypto.randomBytes(32).toString('hex')) });
+			if (typeof wallet.scb === 'string' && wallet.scb.trim()) {
+				fs.writeFileSync(path.join(p.data, 'channels.scb'), wallet.scb.trim());
+			}
+			let normalizedRecovery = wallet.recovery ? { ...wallet.recovery } : { mode: 'peer-storage', guardians: [], autoApply: true };
+			if (Array.isArray(wallet.recoveryGuardianEntries) && wallet.recoveryGuardianEntries.length === GUARDIAN_SET_SIZE) {
+				const hasAuth = wallet.recoveryGuardianEntries.some((g) => g && g.auth !== undefined);
+				if (hasAuth) {
+					const cfgPath = this._guardianConfigPath(p);
+					nodeFs.mkdirSync(path.dirname(cfgPath), { recursive: true, mode: 0o700 });
+					fs.writeFileSync(cfgPath, JSON.stringify({ recoveryGuardians: wallet.recoveryGuardianEntries }, null, 2), { mode: 0o600 });
+					normalizedRecovery = {
+						...normalizedRecovery,
+						guardians: wallet.recoveryGuardianEntries.map((g) => `${g.guardianId}@${g.url}`),
+						hasGuardianAuth: true
+					};
+				}
+			}
+			for (const [name, content] of Object.entries(wallet.history ?? {})) {
+				if (fullBackup.HISTORY_FILES.has(name)) {
+					fs.writeFileSync(path.join(p.base, name), Buffer.from(content, 'base64'));
+				}
+			}
+			const rec = {
+				id,
+				name: wallet.name || 'Restored wallet',
+				network: this._validateNetwork(wallet.network),
+				lfbw: wallet.lfbw,
+				electrum: wallet.electrum,
+				recovery: normalizedRecovery,
+				port,
+				running: false,
+				createdAt: nowIso(),
+				updatedAt: nowIso(),
+				lastFullBackupAt: payload.createdAt || null
+			};
+			if (typeof this.registry.upsertPersisted === 'function') this.registry.upsertPersisted(rec);
+			else this.registry.upsert(rec);
+			this._log(rec.id, `restored from seed-encrypted cloud backup written ${payload.createdAt}`);
+			return {
+				createdAt: payload.createdAt,
+				restored: [{ id: rec.id, name: rec.name, network: rec.network, databases: 0 }],
+				failed: [],
+				skipped: []
+			};
+		} catch (error) {
+			nodeFs.rmSync(p.base, { recursive: true, force: true });
+			throw error;
+		} finally {
+			this._reserved().delete(port);
+		}
 	}
 
 	_scheduleCloudSync() {
 		if (!this.cloudBackup) return;
 		const st = this.cloudBackup.publicStatus();
-		if (!st.enabled || !st.autoSync || !st.hasPassphrase || this.shuttingDown) return;
+		if (!st.enabled || !st.autoSync || this.shuttingDown) return;
 		if (this._cloudSyncTimer) clearTimeout(this._cloudSyncTimer);
 		this._cloudSyncTimer = setTimeout(() => {
 			this._cloudSyncTimer = null;

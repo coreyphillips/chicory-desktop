@@ -83,30 +83,43 @@ test('adoptCapsuleGuardians writes auth credentials to home/.beignet/config.json
 	}
 });
 
-test('Desktop CloudBackupStore syncs encrypted CHICORYFULL1 archive to a synced cloud folder and over WebDAV', async () => {
+test('Desktop CloudBackupStore syncs seed-encrypted CHICORYSEED1 archive to a synced cloud folder without extra passwords', async () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chicory-desktop-cloud-'));
 	const syncDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chicory-desktop-icloud-'));
 	try {
 		const { CloudBackupStore } = require('./cloud-backup');
+		const seedBackup = require('./seed-backup');
+		const phrase = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 		const store = new CloudBackupStore(dir);
 		const configured = store.configure({
 			enabled: true,
 			provider: 'folder',
 			folderPath: syncDir,
-			passphrase: 'strong desktop passphrase',
 			autoSync: true
 		});
 		assert.equal(configured.enabled, true);
 		assert.equal(configured.provider, 'folder');
-		assert.ok(!JSON.stringify(configured).includes('strong desktop passphrase'));
+		assert.equal(configured.encryption, 'seed-derived');
 
-		const payload = Buffer.from('CHICORYFULL1-desktop-sample');
-		const synced = await store.upload(payload, 1);
+		const filename = seedBackup.cloudFilenameForWallet(phrase, 'mainnet');
+		const sealed = seedBackup.sealSeedBackup(
+			{
+				kind: seedBackup.KIND,
+				format: seedBackup.FORMAT,
+				createdAt: '2026-12-23T12:00:00.000Z',
+				wallet: { id: 'w-desk', name: 'Desktop', network: 'mainnet', scb: 'beignet-scb-v1:desk' }
+			},
+			phrase
+		);
+		const synced = await store.uploadFiles([{ filename, archive: sealed }]);
 		assert.equal(synced.lastWalletCount, 1);
 		assert.ok(synced.lastSyncAt);
 
-		const restored = await store.download();
-		assert.equal(restored.equals(payload), true);
+		const restoredBytes = await store.downloadFile(filename);
+		const opened = seedBackup.openSeedBackup(restoredBytes, phrase);
+		assert.equal(opened.wallet.id, 'w-desk');
+		assert.equal(opened.wallet.scb, 'beignet-scb-v1:desk');
+		assert.equal(opened.wallet.mnemonic, undefined);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 		fs.rmSync(syncDir, { recursive: true, force: true });

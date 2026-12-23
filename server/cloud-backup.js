@@ -1,9 +1,10 @@
 'use strict';
 
 /**
- * Opt-in encrypted cloud backup for Chicory Desktop.
- * Supports two zero-SDK providers that only ever write sealed CHICORYFULL1
- * ciphertext (scrypt + AES-256-GCM):
+ * Opt-in seed-encrypted cloud backup for Chicory Desktop.
+ * Each wallet is encrypted with a key derived from its own BIP-39 recovery
+ * phrase (CHICORYSEED1) so users never need a second backup password and no
+ * seed phrase is ever written to the cloud.
  *
  *  - 'folder': writes atomically to a user-chosen synced cloud folder
  *    (iCloud Drive, Dropbox, Google Drive, Nextcloud, Syncthing, or local).
@@ -12,18 +13,17 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const fullBackup = require('./full-backup');
+const seedBackup = require('./seed-backup');
 
-const DEFAULT_FILENAME = 'chicory-cloud-backup.chicory';
 const REQUEST_TIMEOUT_MS = 30_000;
 
 function failure(code, message, status = 400) {
 	return Object.assign(new Error(message), { code, statusCode: status });
 }
 
-function normalizeCloudUrl(rawUrl) {
+function normalizeCloudFolderUrl(rawUrl) {
 	const trimmed = String(rawUrl || '').trim();
-	if (!trimmed) throw failure('BAD_CLOUD_URL', 'Enter a WebDAV or Nextcloud backup URL.');
+	if (!trimmed) throw failure('BAD_CLOUD_URL', 'Enter a WebDAV or Nextcloud folder URL.');
 	let parsed;
 	try {
 		parsed = new URL(trimmed);
@@ -36,19 +36,25 @@ function normalizeCloudUrl(rawUrl) {
 	if (parsed.username || parsed.password) {
 		throw failure('BAD_CLOUD_URL', 'Enter username and password in the separate fields instead of the URL.');
 	}
-	if (parsed.pathname.endsWith('/') || !parsed.pathname.toLowerCase().endsWith('.chicory')) {
-		parsed.pathname = parsed.pathname.replace(/\/+$/, '') + '/' + DEFAULT_FILENAME;
+	if (!parsed.pathname.endsWith('/')) {
+		parsed.pathname = `${parsed.pathname}/`;
 	}
 	return parsed.toString();
 }
 
-function normalizeFolderTarget(rawPath) {
+function targetFileUrl(folderUrl, filename) {
+	const base = normalizeCloudFolderUrl(folderUrl);
+	const parsed = new URL(base);
+	parsed.pathname = `${parsed.pathname.replace(/\/+$/, '')}/${filename}`;
+	return parsed.toString();
+}
+
+function normalizeFolderDir(rawPath) {
 	const trimmed = String(rawPath || '').trim();
 	if (!trimmed) throw failure('BAD_CLOUD_FOLDER', 'Choose a cloud or local folder path.');
 	const expanded = trimmed.startsWith('~/') ? path.join(os.homedir(), trimmed.slice(2)) : trimmed;
 	const resolved = path.resolve(expanded);
-	if (resolved.toLowerCase().endsWith('.chicory')) return resolved;
-	return path.join(resolved, DEFAULT_FILENAME);
+	return resolved.toLowerCase().endsWith('.chicory') ? path.dirname(resolved) : resolved;
 }
 
 function detectedCloudFolders() {
@@ -102,7 +108,6 @@ class CloudBackupStore {
 			url: '',
 			username: '',
 			password: '',
-			passphrase: '',
 			autoSync: true,
 			lastSyncAt: null,
 			lastError: null,
@@ -124,11 +129,11 @@ class CloudBackupStore {
 		return {
 			enabled: this.state.enabled === true,
 			provider: this.state.provider === 'webdav' ? 'webdav' : 'folder',
+			encryption: 'seed-derived',
 			folderPath: this.state.folderPath || '',
 			url: this.state.url || '',
 			username: this.state.username || '',
 			hasPassword: Boolean(this.state.password),
-			hasPassphrase: Boolean(this.state.passphrase),
 			autoSync: this.state.autoSync !== false,
 			lastSyncAt: this.state.lastSyncAt || null,
 			lastError: this.state.lastError || null,
@@ -147,32 +152,28 @@ class CloudBackupStore {
 			};
 			if (input.clearSecrets === true) {
 				this.state.password = '';
-				this.state.passphrase = '';
 			}
 			this._save();
 			return this.publicStatus();
 		}
 
 		const provider = input.provider === 'webdav' ? 'webdav' : 'folder';
-		const nextPassphrase = input.passphrase !== undefined ? String(input.passphrase) : this.state.passphrase;
-		fullBackup.assertPassphrase(nextPassphrase);
 		const nextAutoSync = input.autoSync !== undefined ? input.autoSync === true : this.state.autoSync !== false;
 
 		if (provider === 'folder') {
-			const nextFolder = input.folderPath !== undefined ? normalizeFolderTarget(input.folderPath) : this.state.folderPath;
+			const nextFolder = input.folderPath !== undefined ? normalizeFolderDir(input.folderPath) : this.state.folderPath;
 			if (!nextFolder) throw failure('BAD_CLOUD_FOLDER', 'Choose a cloud or local folder path.');
 			this.state = {
 				...this.state,
 				enabled: true,
 				provider: 'folder',
 				folderPath: nextFolder,
-				passphrase: nextPassphrase,
 				autoSync: nextAutoSync,
 				lastError: null
 			};
 		} else {
-			const nextUrl = input.url !== undefined ? normalizeCloudUrl(input.url) : this.state.url;
-			if (!nextUrl) throw failure('BAD_CLOUD_URL', 'Enter a WebDAV or Nextcloud backup URL.');
+			const nextUrl = input.url !== undefined ? normalizeCloudFolderUrl(input.url) : this.state.url;
+			if (!nextUrl) throw failure('BAD_CLOUD_URL', 'Enter a WebDAV or Nextcloud folder URL.');
 			const nextUsername = input.username !== undefined ? String(input.username).trim() : this.state.username;
 			const nextPassword = input.password !== undefined ? String(input.password) : this.state.password;
 			this.state = {
@@ -182,7 +183,6 @@ class CloudBackupStore {
 				url: nextUrl,
 				username: nextUsername,
 				password: nextPassword,
-				passphrase: nextPassphrase,
 				autoSync: nextAutoSync,
 				lastError: null
 			};
@@ -191,21 +191,24 @@ class CloudBackupStore {
 		return this.publicStatus();
 	}
 
-	async upload(archiveBuffer, walletCount) {
+	async uploadFiles(items) {
 		if (!this.state.enabled) {
 			throw failure('CLOUD_NOT_CONFIGURED', 'Enable cloud backup in Settings first.', 409);
 		}
 		if (this.state.provider === 'folder') {
-			const target = this.state.folderPath;
-			if (!target) throw failure('BAD_CLOUD_FOLDER', 'Choose a cloud or local folder path.');
+			const dir = this.state.folderPath;
+			if (!dir) throw failure('BAD_CLOUD_FOLDER', 'Choose a cloud or local folder path.');
 			try {
-				fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-				const tmp = `${target}.tmp-${process.pid}`;
-				fs.writeFileSync(tmp, archiveBuffer, { mode: 0o600 });
-				fs.renameSync(tmp, target);
+				fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+				for (const { filename, archive } of items) {
+					const target = path.join(dir, filename);
+					const tmp = `${target}.tmp-${process.pid}`;
+					fs.writeFileSync(tmp, archive, { mode: 0o600 });
+					fs.renameSync(tmp, target);
+				}
 				this.state.lastSyncAt = new Date().toISOString();
 				this.state.lastError = null;
-				this.state.lastWalletCount = Number(walletCount || 0);
+				this.state.lastWalletCount = items.length;
 				this._save();
 				return this.publicStatus();
 			} catch (err) {
@@ -215,29 +218,36 @@ class CloudBackupStore {
 			}
 		}
 
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 		try {
-			const res = await this.fetchImpl(this.state.url, {
-				method: 'PUT',
-				headers: {
-					'Content-Type': 'application/octet-stream',
-					...authHeaders(this.state.username, this.state.password)
-				},
-				body: archiveBuffer,
-				signal: controller.signal
-			});
-			if (!res.ok) {
-				const detail = await res.text().catch(() => '');
-				throw failure(
-					'CLOUD_UPLOAD_FAILED',
-					`Cloud server rejected the backup (HTTP ${res.status})${detail ? `: ${detail.slice(0, 120)}` : ''}.`,
-					502
-				);
+			for (const { filename, archive } of items) {
+				const destUrl = targetFileUrl(this.state.url, filename);
+				const controller = new AbortController();
+				const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+				try {
+					const res = await this.fetchImpl(destUrl, {
+						method: 'PUT',
+						headers: {
+							'Content-Type': 'application/octet-stream',
+							...authHeaders(this.state.username, this.state.password)
+						},
+						body: archive,
+						signal: controller.signal
+					});
+					if (!res.ok) {
+						const detail = await res.text().catch(() => '');
+						throw failure(
+							'CLOUD_UPLOAD_FAILED',
+							`Cloud server rejected the backup (HTTP ${res.status})${detail ? `: ${detail.slice(0, 120)}` : ''}.`,
+							502
+						);
+					}
+				} finally {
+					clearTimeout(timer);
+				}
 			}
 			this.state.lastSyncAt = new Date().toISOString();
 			this.state.lastError = null;
-			this.state.lastWalletCount = Number(walletCount || 0);
+			this.state.lastWalletCount = items.length;
 			this._save();
 			return this.publicStatus();
 		} catch (err) {
@@ -248,45 +258,45 @@ class CloudBackupStore {
 			this._save();
 			if (err.code) throw err;
 			throw failure('CLOUD_UPLOAD_FAILED', message, 502);
-		} finally {
-			clearTimeout(timer);
 		}
 	}
 
-	async download({ provider, folderPath, url, username, password } = {}) {
+	async downloadFile(filename, { provider, folderPath, url, username, password } = {}) {
 		const activeProvider = provider || (url ? 'webdav' : folderPath ? 'folder' : this.state.provider);
 		if (activeProvider === 'folder') {
-			const target = folderPath !== undefined ? normalizeFolderTarget(folderPath) : this.state.folderPath;
-			if (!target) throw failure('BAD_CLOUD_FOLDER', 'Choose a cloud backup folder or .chicory file.');
+			const dir = folderPath !== undefined ? normalizeFolderDir(folderPath) : this.state.folderPath;
+			if (!dir) throw failure('BAD_CLOUD_FOLDER', 'Choose a cloud backup folder.');
+			const target = path.join(dir, filename);
 			if (!fs.existsSync(target)) {
-				throw failure('CLOUD_NOT_FOUND', `No encrypted Chicory backup file was found at ${target}.`, 404);
+				throw failure('CLOUD_NOT_FOUND', `No encrypted Chicory cloud backup matching that recovery phrase was found in ${dir}.`, 404);
 			}
 			const bytes = fs.readFileSync(target);
-			if (bytes.length > fullBackup.MAX_ARCHIVE_BYTES) {
+			if (bytes.length > seedBackup.MAX_ARCHIVE_BYTES) {
 				throw failure('BACKUP_TOO_LARGE', 'The cloud backup file exceeds the supported size limit.', 413);
 			}
 			return bytes;
 		}
-		const targetUrl = url !== undefined ? normalizeCloudUrl(url) : this.state.url;
-		if (!targetUrl) throw failure('BAD_CLOUD_URL', 'Enter a WebDAV or Nextcloud backup URL.');
+		const baseUrl = url !== undefined ? normalizeCloudFolderUrl(url) : this.state.url;
+		if (!baseUrl) throw failure('BAD_CLOUD_URL', 'Enter a WebDAV or Nextcloud folder URL.');
+		const destUrl = targetFileUrl(baseUrl, filename);
 		const user = username !== undefined ? String(username).trim() : this.state.username;
 		const pass = password !== undefined ? String(password) : this.state.password;
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 		try {
-			const res = await this.fetchImpl(targetUrl, {
+			const res = await this.fetchImpl(destUrl, {
 				method: 'GET',
 				headers: authHeaders(user, pass),
 				signal: controller.signal
 			});
 			if (res.status === 404) {
-				throw failure('CLOUD_NOT_FOUND', 'No encrypted Chicory backup file was found at that URL.', 404);
+				throw failure('CLOUD_NOT_FOUND', 'No encrypted Chicory cloud backup matching that recovery phrase was found at that URL.', 404);
 			}
 			if (!res.ok) {
 				throw failure('CLOUD_DOWNLOAD_FAILED', `Could not download backup from cloud server (HTTP ${res.status}).`, 502);
 			}
 			const bytes = Buffer.from(await res.arrayBuffer());
-			if (bytes.length > fullBackup.MAX_ARCHIVE_BYTES) {
+			if (bytes.length > seedBackup.MAX_ARCHIVE_BYTES) {
 				throw failure('BACKUP_TOO_LARGE', 'The cloud backup file exceeds the supported size limit.', 413);
 			}
 			return bytes;
@@ -301,16 +311,12 @@ class CloudBackupStore {
 			clearTimeout(timer);
 		}
 	}
-
-	passphrase() {
-		return this.state.passphrase || '';
-	}
 }
 
 module.exports = {
 	CloudBackupStore,
-	normalizeCloudUrl,
-	normalizeFolderTarget,
-	detectedCloudFolders,
-	DEFAULT_FILENAME
+	normalizeCloudFolderUrl,
+	targetFileUrl,
+	normalizeFolderDir,
+	detectedCloudFolders
 };
