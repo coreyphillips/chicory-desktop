@@ -3345,10 +3345,10 @@ class WalletManager {
 		return this.cloudBackup.uploadFiles(items);
 	}
 
-	async inspectCloudBackup({ provider, folderPath, url, username, password, mnemonic, network } = {}) {
+	async inspectCloudBackup({ folderPath, mnemonic, network } = {}) {
 		const net = this._validateNetwork(network || this.settings.get().defaultNetwork || 'mainnet');
 		const filename = seedBackup.cloudFilenameForWallet(mnemonic, net);
-		const archive = await this.cloudBackup.downloadFile(filename, { provider, folderPath, url, username, password });
+		const archive = await this.cloudBackup.downloadFile(filename, { folderPath });
 		const payload = seedBackup.openSeedBackup(archive, mnemonic);
 		const wallet = payload.wallet;
 		const existing = this._identities();
@@ -3372,13 +3372,13 @@ class WalletManager {
 		};
 	}
 
-	async restoreCloudBackup({ provider, folderPath, url, username, password, mnemonic, network } = {}) {
+	async restoreCloudBackup({ folderPath, mnemonic, network } = {}) {
 		if (this.registry.loadError) {
 			throw httpError(409, 'REGISTRY_UNREADABLE', 'The wallet list here could not be read, and it will not be written over. Repair or remove it first.');
 		}
 		const net = this._validateNetwork(network || this.settings.get().defaultNetwork || 'mainnet');
 		const filename = seedBackup.cloudFilenameForWallet(mnemonic, net);
-		const archive = await this.cloudBackup.downloadFile(filename, { provider, folderPath, url, username, password });
+		const archive = await this.cloudBackup.downloadFile(filename, { folderPath });
 		const payload = seedBackup.openSeedBackup(archive, mnemonic);
 		const wallet = payload.wallet;
 		const existing = this._identities();

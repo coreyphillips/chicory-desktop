@@ -875,11 +875,7 @@ function ErasePanel({
  */
 type DesktopCloudStatus = {
   enabled: boolean;
-  provider: 'folder' | 'webdav';
   folderPath: string;
-  url: string;
-  username: string;
-  hasPassword: boolean;
   autoSync: boolean;
   lastSyncAt: string | null;
   lastError: string | null;
@@ -922,14 +918,10 @@ function FullBackupPanel() {
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
 
-  // Opt-in seed-encrypted automatic cloud backup (synced folder or WebDAV / Nextcloud): no extra password.
+  // Opt-in seed-encrypted automatic folder backup: no extra password.
   const [cloud, setCloud] = useState<DesktopCloudStatus | null>(null);
   const [editingCloud, setEditingCloud] = useState(false);
-  const [cloudProvider, setCloudProvider] = useState<'folder' | 'webdav'>('folder');
   const [cloudFolder, setCloudFolder] = useState('');
-  const [cloudUrl, setCloudUrl] = useState('');
-  const [cloudUser, setCloudUser] = useState('');
-  const [cloudPassword, setCloudPassword] = useState('');
   const [cloudAutoSync, setCloudAutoSync] = useState(true);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudNotice, setCloudNotice] = useState('');
@@ -941,10 +933,7 @@ function FullBackupPanel() {
       .then(st => {
         if (!active) return;
         setCloud(st);
-        setCloudProvider(st.provider);
         setCloudFolder(st.folderPath || st.detectedFolders[0]?.path || '');
-        setCloudUrl(st.url || '');
-        setCloudUser(st.username || '');
         setCloudAutoSync(st.autoSync !== false);
       })
       .catch(() => {});
@@ -956,8 +945,7 @@ function FullBackupPanel() {
   const b = words.fullBackup;
   const short = [...passphrase.normalize('NFKC')].length < FULL_BACKUP_MIN_PASSPHRASE;
   const mismatch = repeat.length > 0 && repeat !== passphrase;
-  const cloudReady =
-    cloudProvider === 'folder' ? cloudFolder.trim().length > 0 : cloudUrl.trim().length > 0;
+  const cloudReady = cloudFolder.trim().length > 0;
   const cloudEnabled = cloud?.enabled === true;
   const showCloudSetup = !cloudEnabled || editingCloud;
   const syncedAt = cloud?.lastSyncAt ? Date.parse(cloud.lastSyncAt) : Number.NaN;
@@ -973,28 +961,20 @@ function FullBackupPanel() {
       if (!confirmed) throw new Error(b.unconfirmed);
       const next = await desktopCloudApi<DesktopCloudStatus>('/api/backup/cloud', 'PUT', {
         enabled: true,
-        provider: cloudProvider,
-        ...(cloudProvider === 'folder'
-          ? { folderPath: cloudFolder.trim() }
-          : {
-              url: cloudUrl.trim(),
-              username: cloudUser.trim(),
-              ...(cloudPassword ? { password: cloudPassword } : {}),
-            }),
+        folderPath: cloudFolder.trim(),
         autoSync: cloudAutoSync,
         syncNow: true,
       });
       setCloud(next);
       setEditingCloud(false);
-      setCloudPassword('');
       setCloudNotice(
         next.lastSyncAt
-          ? 'Cloud sync enabled and updated.'
-          : 'Cloud sync settings saved.',
+          ? 'Automatic backup enabled and updated.'
+          : 'Backup settings saved.',
       );
       haptics.success();
     } catch (reason) {
-      setCloudError(reason instanceof Error ? reason.message : 'Could not save cloud backup.');
+      setCloudError(reason instanceof Error ? reason.message : 'Could not save backup settings.');
     } finally {
       setCloudBusy(false);
     }
@@ -1112,15 +1092,15 @@ function FullBackupPanel() {
           {!showCloudSetup ? (
             <>
               <Line
-                label={cloud.provider === 'webdav' ? 'WebDAV' : 'Folder'}
-                value={cloud.provider === 'webdav' ? cloud.url || 'WebDAV' : cloud.folderPath || 'Cloud folder'}
+                label="Folder"
+                value={cloud.folderPath || 'Backup folder'}
               />
-              <Line label="Last synced" value={syncedText} />
+              <Line label="Last backed up" value={syncedText} />
               {cloud.lastError ? <Note tone="error">{cloud.lastError}</Note> : null}
               {cloudNotice ? <Note tone="success">{cloudNotice}</Note> : null}
               {cloudError ? <Note tone="error">{cloudError}</Note> : null}
               <Action
-                label="Sync now"
+                label="Back up now"
                 glyph="refresh"
                 tone="quiet"
                 busy={cloudBusy}
@@ -1128,7 +1108,7 @@ function FullBackupPanel() {
               />
               <View style={styles.backupLinks}>
                 <Link
-                  label="Change destination"
+                  label="Change folder"
                   disabled={cloudBusy}
                   onPress={() => {
                     setEditingCloud(true);
@@ -1146,125 +1126,50 @@ function FullBackupPanel() {
             </>
           ) : (
             <>
-              <View accessibilityRole="radiogroup" style={styles.providerRow}>
-                {(
-                  [
-                    { id: 'folder', label: 'Folder' },
-                    { id: 'webdav', label: 'WebDAV' },
-                  ] as const
-                ).map(option => {
-                  const selected = cloudProvider === option.id;
-                  return (
+              <Field
+                label="Backup folder"
+                value={cloudFolder}
+                onChangeText={setCloudFolder}
+                mono
+                autoCapitalize="none"
+                editable={!cloudBusy}
+                placeholder="~/Library/Mobile Documents/com~apple~CloudDocs/Chicory"
+              />
+              {cloud.detectedFolders.length > 0 ? (
+                <View style={styles.folderChips}>
+                  {cloud.detectedFolders.map(item => (
                     <Pressable
-                      key={option.id}
-                      accessibilityRole="radio"
-                      accessibilityLabel={option.label}
-                      accessibilityState={{ checked: selected, disabled: cloudBusy }}
+                      key={item.path}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Use ${item.label}`}
                       disabled={cloudBusy}
                       hitSlop={HIT_SLOP}
                       onPress={
                         live
                           ? () => {
                               haptics.tick();
-                              setCloudProvider(option.id);
-                              setCloudError('');
+                              setCloudFolder(item.path);
                             }
                           : undefined
                       }
-                      style={[
-                        styles.providerPill,
-                        selected && { backgroundColor: accent, borderColor: accent },
+                      style={({ pressed }) => [
+                        styles.folderChip,
+                        cloudFolder === item.path && { borderColor: accent, backgroundColor: soft },
+                        pressed && hubStyles.pressed,
                       ]}
                     >
                       <Text
-                        {...wholeWords(option.label)}
                         style={[
-                          styles.providerPillLabel,
-                          { color: selected ? palette.ink : palette.steam },
+                          styles.folderChipLabel,
+                          cloudFolder === item.path && { color: accent },
                         ]}
                       >
-                        {option.label}
+                        {item.label}
                       </Text>
                     </Pressable>
-                  );
-                })}
-              </View>
-
-              {cloudProvider === 'folder' ? (
-                <>
-                  <Field
-                    label="Backup folder"
-                    value={cloudFolder}
-                    onChangeText={setCloudFolder}
-                    mono
-                    autoCapitalize="none"
-                    editable={!cloudBusy}
-                    placeholder="~/Library/Mobile Documents/com~apple~CloudDocs/Chicory"
-                  />
-                  {cloud.detectedFolders.length > 0 ? (
-                    <View style={styles.folderChips}>
-                      {cloud.detectedFolders.map(item => (
-                        <Pressable
-                          key={item.path}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Use ${item.label}`}
-                          disabled={cloudBusy}
-                          hitSlop={HIT_SLOP}
-                          onPress={
-                            live
-                              ? () => {
-                                  haptics.tick();
-                                  setCloudFolder(item.path);
-                                }
-                              : undefined
-                          }
-                          style={({ pressed }) => [
-                            styles.folderChip,
-                            cloudFolder === item.path && { borderColor: accent, backgroundColor: soft },
-                            pressed && hubStyles.pressed,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.folderChipLabel,
-                              cloudFolder === item.path && { color: accent },
-                            ]}
-                          >
-                            {item.label}
-                          </Text>
-                        </Pressable>
-                      ))}
-                    </View>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  <Field
-                    label="WebDAV folder URL"
-                    value={cloudUrl}
-                    onChangeText={setCloudUrl}
-                    mono
-                    autoCapitalize="none"
-                    editable={!cloudBusy}
-                    placeholder="https://cloud.example/remote.php/dav/files/user/Chicory/"
-                  />
-                  <Field
-                    label="Username (optional)"
-                    value={cloudUser}
-                    onChangeText={setCloudUser}
-                    autoCapitalize="none"
-                    editable={!cloudBusy}
-                  />
-                  <Field
-                    label={cloud.hasPassword ? 'App password (leave blank to keep saved)' : 'App password (optional)'}
-                    value={cloudPassword}
-                    onChangeText={setCloudPassword}
-                    secureTextEntry
-                    autoCapitalize="none"
-                    editable={!cloudBusy}
-                  />
-                </>
-              )}
+                  ))}
+                </View>
+              ) : null}
 
               <Toggle
                 label="Auto-sync on channel or setup changes"
@@ -1276,7 +1181,7 @@ function FullBackupPanel() {
               {cloudError ? <Note tone="error">{cloudError}</Note> : null}
               {cloudNotice ? <Note tone="success">{cloudNotice}</Note> : null}
               <Action
-                label={cloudEnabled ? 'Save & sync' : 'Enable & sync'}
+                label={cloudEnabled ? 'Save & back up' : 'Enable & back up'}
                 glyph="shield"
                 busy={cloudBusy}
                 disabled={!cloudReady}
@@ -2224,28 +2129,6 @@ const styles = StyleSheet.create({
   statusTextOn: { color: palette.sage },
   statusTextError: { color: palette.radish },
   statusTextOff: { color: palette.dust },
-  providerRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: space.xs,
-  },
-  providerPill: {
-    flexGrow: 1,
-    flexBasis: 110,
-    minHeight: 40,
-    paddingHorizontal: space.sm,
-    paddingVertical: space.xs,
-    borderRadius: radius.pill,
-    backgroundColor: palette.mocha,
-    borderWidth: 1,
-    borderColor: palette.husk,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  providerPillLabel: {
-    ...type.label,
-    textAlign: 'center',
-  },
   folderChips: {
     flexDirection: 'row',
     flexWrap: 'wrap',
