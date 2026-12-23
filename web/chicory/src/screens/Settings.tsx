@@ -106,7 +106,6 @@ import {
   NetworkChoice,
   Note,
   Row,
-  Section,
   SettingsNetwork,
   Toggle,
   nodeAddressText,
@@ -143,7 +142,7 @@ import {
   fullBackupAvailable,
 } from '../services/fullBackup';
 import { APP_VERSION } from '../version';
-import { space, type } from '../theme';
+import { HIT_SLOP, dateLabel, radius, space, type } from '../theme';
 import type { Unit } from '../theme';
 
 // The new wallet sheet and the picker are drawn in the Settings language
@@ -910,6 +909,13 @@ async function desktopCloudApi<T>(
 }
 
 function FullBackupPanel() {
+  const live = usePaneActive();
+  const { accent, soft } = useAccent();
+  const helpIconSize = useGlyphSize(16);
+  const shieldIconSize = useGlyphSize(14);
+
+  const [showHelp, setShowHelp] = useState(false);
+  const [showManual, setShowManual] = useState(false);
   const [passphrase, setPassphrase] = useState('');
   const [repeat, setRepeat] = useState('');
   const [busy, setBusy] = useState(false);
@@ -918,7 +924,7 @@ function FullBackupPanel() {
 
   // Opt-in seed-encrypted automatic cloud backup (synced folder or WebDAV / Nextcloud): no extra password.
   const [cloud, setCloud] = useState<DesktopCloudStatus | null>(null);
-  const [showCloud, setShowCloud] = useState(false);
+  const [editingCloud, setEditingCloud] = useState(false);
   const [cloudProvider, setCloudProvider] = useState<'folder' | 'webdav'>('folder');
   const [cloudFolder, setCloudFolder] = useState('');
   const [cloudUrl, setCloudUrl] = useState('');
@@ -940,7 +946,6 @@ function FullBackupPanel() {
         setCloudUrl(st.url || '');
         setCloudUser(st.username || '');
         setCloudAutoSync(st.autoSync !== false);
-        if (st.enabled) setShowCloud(true);
       })
       .catch(() => {});
     return () => {
@@ -953,6 +958,10 @@ function FullBackupPanel() {
   const mismatch = repeat.length > 0 && repeat !== passphrase;
   const cloudReady =
     cloudProvider === 'folder' ? cloudFolder.trim().length > 0 : cloudUrl.trim().length > 0;
+  const cloudEnabled = cloud?.enabled === true;
+  const showCloudSetup = !cloudEnabled || editingCloud;
+  const syncedAt = cloud?.lastSyncAt ? Date.parse(cloud.lastSyncAt) : Number.NaN;
+  const syncedText = Number.isFinite(syncedAt) ? dateLabel(syncedAt) : 'Enabled';
 
   const saveCloudConfig = async () => {
     if (cloudBusy) return;
@@ -976,11 +985,12 @@ function FullBackupPanel() {
         syncNow: true,
       });
       setCloud(next);
+      setEditingCloud(false);
       setCloudPassword('');
       setCloudNotice(
         next.lastSyncAt
-          ? 'Seed-encrypted cloud backup enabled and synced. No extra password needed.'
-          : 'Seed-encrypted cloud backup saved.',
+          ? 'Cloud sync enabled and updated.'
+          : 'Cloud sync settings saved.',
       );
       haptics.success();
     } catch (reason) {
@@ -998,7 +1008,7 @@ function FullBackupPanel() {
     try {
       const next = await desktopCloudApi<DesktopCloudStatus>('/api/backup/cloud/sync', 'POST', {});
       setCloud(next);
-      setCloudNotice(`Encrypted backup synced (${next.lastWalletCount} wallet(s)).`);
+      setCloudNotice(`Synced ${next.lastWalletCount} wallet(s).`);
       haptics.success();
     } catch (reason) {
       setCloudError(reason instanceof Error ? reason.message : 'Cloud backup sync failed.');
@@ -1018,7 +1028,8 @@ function FullBackupPanel() {
         clearSecrets: true,
       });
       setCloud(next);
-      setCloudNotice('Automatic encrypted cloud backup turned off.');
+      setEditingCloud(false);
+      setCloudNotice('Automatic cloud sync turned off.');
     } catch (reason) {
       setCloudError(reason instanceof Error ? reason.message : 'Could not disable cloud backup.');
     } finally {
@@ -1027,119 +1038,162 @@ function FullBackupPanel() {
   };
 
   return (
-    <>
-      <Note tone="warning" focus>
-        {b.warning}
-      </Note>
-      <Field
-        label={b.passphrase}
-        accessibilityHint={b.passphraseHint}
-        value={passphrase}
-        onChangeText={value => {
-          setPassphrase(value);
-          setSaved('');
-          setError('');
-        }}
-        secureTextEntry
-        autoCapitalize="none"
-        editable={!busy}
-      />
-      <Field
-        label={b.repeat}
-        value={repeat}
-        onChangeText={setRepeat}
-        secureTextEntry
-        autoCapitalize="none"
-        editable={!busy}
-      />
-      {passphrase && short ? <Note>{b.short}</Note> : null}
-      {mismatch ? <Note tone="error">{b.mismatch}</Note> : null}
-      {error ? <Note tone="error">{error}</Note> : null}
-      {saved ? <Note tone="success">{b.saved(saved)}</Note> : null}
-      <Action
-        label={b.save}
-        glyph="share"
-        busy={busy}
-        disabled={short || repeat !== passphrase}
-        onPress={async () => {
-          if (busy) return;
-          setBusy(true);
-          setError('');
-          setSaved('');
-          try {
-            const confirmed = await duringSystemPrompt(() =>
-              requireUnlock(b.prompt),
-            );
-            if (!confirmed) throw new Error(b.unconfirmed);
-            const result = await exportFullBackup(passphrase);
-            if (result) {
-              setSaved(result.file);
-              setPassphrase('');
-              setRepeat('');
-              haptics.success();
-            }
-          } catch (reason) {
-            setError(reason instanceof Error ? reason.message : b.failed);
-          } finally {
-            setBusy(false);
+    <View style={styles.stack}>
+      <View style={styles.backupHeader}>
+        <View style={styles.backupSummary}>
+          <Glyph name="shield" size={shieldIconSize} color={accent} />
+          <Text style={styles.backupSummaryText}>
+            Seed-encrypted · No password needed
+          </Text>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="How encrypted cloud backup works"
+          accessibilityState={{ expanded: showHelp }}
+          hitSlop={HIT_SLOP}
+          onPress={
+            live
+              ? () => {
+                  haptics.tick();
+                  setShowHelp(v => !v);
+                }
+              : undefined
           }
-        }}
-      />
+          style={({ pressed }) => [
+            styles.helpButton,
+            showHelp && { backgroundColor: soft, borderColor: accent },
+            pressed && hubStyles.pressed,
+          ]}
+        >
+          <Glyph
+            name="question"
+            size={helpIconSize}
+            color={showHelp ? accent : palette.steam}
+          />
+        </Pressable>
+      </View>
+
+      {showHelp ? (
+        <Note tone="info" glyph="shield">
+          Cloud backups are encrypted on this device with a key derived from each wallet's recovery phrase. Seed phrases are never stored in the cloud. Saves your ranked primaries, Quorum Guardian credentials, static channel backups, and notes so restoring takes only your recovery phrase.
+        </Note>
+      ) : null}
 
       {cloud ? (
-        <Section>
-          <Link
-            label={
-              showCloud
-                ? 'Hide automatic cloud backup'
-                : cloud.enabled
-                  ? 'Automatic cloud backup (On)'
-                  : 'Set up automatic encrypted cloud backup'
-            }
-            disabled={cloudBusy}
-            onPress={() => setShowCloud(v => !v)}
-          />
-          {showCloud ? (
+        <View style={styles.backupCard}>
+          <View style={styles.backupCardHeader}>
+            <Text style={styles.backupCardTitle}>Automatic cloud sync</Text>
+            <View
+              style={[
+                styles.statusBadge,
+                cloudEnabled
+                  ? cloud.lastError
+                    ? styles.statusBadgeError
+                    : styles.statusBadgeOn
+                  : styles.statusBadgeOff,
+              ]}
+            >
+              {cloudEnabled && !cloud.lastError ? <View style={styles.statusDotOn} /> : null}
+              <Text
+                style={[
+                  styles.statusBadgeText,
+                  cloudEnabled
+                    ? cloud.lastError
+                      ? styles.statusTextError
+                      : styles.statusTextOn
+                    : styles.statusTextOff,
+                ]}
+              >
+                {cloudEnabled ? (cloud.lastError ? 'Error' : 'On') : 'Off'}
+              </Text>
+            </View>
+          </View>
+
+          {!showCloudSetup ? (
             <>
-              <Note tone="info" glyph="shield">
-                Automatically writes a seed-encrypted backup (your primaries, Quorum Guardian credentials, static channel backups, and notes) to your chosen cloud folder (iCloud Drive, Dropbox, Google Drive, Nextcloud) or WebDAV server. Encrypted with a key derived from each wallet's recovery phrase so you never need a second password, and your seed phrase is never stored in the cloud.
-              </Note>
-              {cloud.enabled ? (
-                <>
-                  <Line
-                    label="Cloud sync"
-                    value={
-                      cloud.lastSyncAt
-                        ? `Synced ${new Date(cloud.lastSyncAt).toLocaleString()}`
-                        : 'Enabled'
-                    }
-                  />
-                  {cloud.lastError ? <Note tone="error">{cloud.lastError}</Note> : null}
-                  <Action
-                    label="Back up to cloud now"
-                    glyph="refresh"
-                    tone="quiet"
-                    busy={cloudBusy}
-                    onPress={() => void syncCloudNow()}
-                  />
-                  <Link
-                    label="Turn off automatic cloud backup"
-                    disabled={cloudBusy}
-                    onPress={() => void disableCloud()}
-                  />
-                </>
-              ) : null}
-              <Toggle
-                label="Use WebDAV / Nextcloud URL instead of synced folder"
-                accessibilityLabel="Switch cloud backup destination between a local synced cloud folder and a WebDAV URL"
-                value={cloudProvider === 'webdav'}
-                disabled={cloudBusy}
-                onValueChange={next => setCloudProvider(next ? 'webdav' : 'folder')}
+              <Line
+                label={cloud.provider === 'webdav' ? 'WebDAV' : 'Folder'}
+                value={cloud.provider === 'webdav' ? cloud.url || 'WebDAV' : cloud.folderPath || 'Cloud folder'}
               />
+              <Line label="Last synced" value={syncedText} />
+              {cloud.lastError ? <Note tone="error">{cloud.lastError}</Note> : null}
+              {cloudNotice ? <Note tone="success">{cloudNotice}</Note> : null}
+              {cloudError ? <Note tone="error">{cloudError}</Note> : null}
+              <Action
+                label="Sync now"
+                glyph="refresh"
+                tone="quiet"
+                busy={cloudBusy}
+                onPress={() => void syncCloudNow()}
+              />
+              <View style={styles.backupLinks}>
+                <Link
+                  label="Change destination"
+                  disabled={cloudBusy}
+                  onPress={() => {
+                    setEditingCloud(true);
+                    setCloudNotice('');
+                    setCloudError('');
+                  }}
+                />
+                <Link
+                  label="Turn off"
+                  tone="radish"
+                  disabled={cloudBusy}
+                  onPress={() => void disableCloud()}
+                />
+              </View>
+            </>
+          ) : (
+            <>
+              <View accessibilityRole="radiogroup" style={styles.providerRow}>
+                {(
+                  [
+                    { id: 'folder', label: 'Cloud Folder' },
+                    { id: 'webdav', label: 'WebDAV' },
+                  ] as const
+                ).map(option => {
+                  const selected = cloudProvider === option.id;
+                  return (
+                    <Pressable
+                      key={option.id}
+                      accessibilityRole="radio"
+                      accessibilityLabel={option.label}
+                      accessibilityState={{ checked: selected, disabled: cloudBusy }}
+                      disabled={cloudBusy}
+                      hitSlop={HIT_SLOP}
+                      onPress={
+                        live
+                          ? () => {
+                              haptics.tick();
+                              setCloudProvider(option.id);
+                              setCloudError('');
+                            }
+                          : undefined
+                      }
+                      style={[
+                        styles.providerPill,
+                        selected && { backgroundColor: accent, borderColor: accent },
+                      ]}
+                    >
+                      <Text
+                        {...wholeWords(option.label)}
+                        style={[
+                          styles.providerPillLabel,
+                          { color: selected ? palette.ink : palette.steam },
+                        ]}
+                      >
+                        {option.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
               {cloudProvider === 'folder' ? (
                 <>
                   <Field
-                    label="Synced cloud folder path"
+                    label="Synced cloud folder"
                     value={cloudFolder}
                     onChangeText={setCloudFolder}
                     mono
@@ -1148,22 +1202,45 @@ function FullBackupPanel() {
                     placeholder="~/Library/Mobile Documents/com~apple~CloudDocs/Chicory"
                   />
                   {cloud.detectedFolders.length > 0 ? (
-                    <>
+                    <View style={styles.folderChips}>
                       {cloud.detectedFolders.map(item => (
-                        <Link
+                        <Pressable
                           key={item.path}
-                          label={`Use ${item.label}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Use ${item.label}`}
                           disabled={cloudBusy}
-                          onPress={() => setCloudFolder(item.path)}
-                        />
+                          hitSlop={HIT_SLOP}
+                          onPress={
+                            live
+                              ? () => {
+                                  haptics.tick();
+                                  setCloudFolder(item.path);
+                                }
+                              : undefined
+                          }
+                          style={({ pressed }) => [
+                            styles.folderChip,
+                            cloudFolder === item.path && { borderColor: accent, backgroundColor: soft },
+                            pressed && hubStyles.pressed,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.folderChipLabel,
+                              cloudFolder === item.path && { color: accent },
+                            ]}
+                          >
+                            {item.label}
+                          </Text>
+                        </Pressable>
                       ))}
-                    </>
+                    </View>
                   ) : null}
                 </>
               ) : (
                 <>
                   <Field
-                    label="Nextcloud or WebDAV URL"
+                    label="WebDAV folder URL"
                     value={cloudUrl}
                     onChangeText={setCloudUrl}
                     mono
@@ -1188,8 +1265,9 @@ function FullBackupPanel() {
                   />
                 </>
               )}
+
               <Toggle
-                label="Auto-sync when wallets or guardians change"
+                label="Auto-sync changes"
                 accessibilityLabel="Automatically update the encrypted cloud backup when wallet settings or guardians change"
                 value={cloudAutoSync}
                 disabled={cloudBusy}
@@ -1198,17 +1276,100 @@ function FullBackupPanel() {
               {cloudError ? <Note tone="error">{cloudError}</Note> : null}
               {cloudNotice ? <Note tone="success">{cloudNotice}</Note> : null}
               <Action
-                label={cloud.enabled ? 'Save cloud backup settings' : 'Enable and sync cloud backup'}
+                label={cloudEnabled ? 'Save & sync' : 'Enable & sync'}
                 glyph="shield"
                 busy={cloudBusy}
                 disabled={!cloudReady}
                 onPress={() => void saveCloudConfig()}
               />
+              {editingCloud ? (
+                <Link
+                  label="Cancel"
+                  tone="steam"
+                  disabled={cloudBusy}
+                  onPress={() => {
+                    setEditingCloud(false);
+                    setCloudError('');
+                  }}
+                />
+              ) : null}
             </>
-          ) : null}
-        </Section>
+          )}
+        </View>
       ) : null}
-    </>
+
+      <View style={styles.backupDivider} />
+
+      <Link
+        label={showManual ? 'Hide full-host passphrase export' : 'Export full-host backup file (passphrase)'}
+        glyph="share"
+        tone="steam"
+        disabled={busy}
+        onPress={() => setShowManual(v => !v)}
+      />
+
+      {showManual ? (
+        <View style={styles.stack}>
+          <Note tone="warning" focus>
+            {b.warning}
+          </Note>
+          <Field
+            label={b.passphrase}
+            accessibilityHint={b.passphraseHint}
+            value={passphrase}
+            onChangeText={value => {
+              setPassphrase(value);
+              setSaved('');
+              setError('');
+            }}
+            secureTextEntry
+            autoCapitalize="none"
+            editable={!busy}
+          />
+          <Field
+            label={b.repeat}
+            value={repeat}
+            onChangeText={setRepeat}
+            secureTextEntry
+            autoCapitalize="none"
+            editable={!busy}
+          />
+          {passphrase && short ? <Note>{b.short}</Note> : null}
+          {mismatch ? <Note tone="error">{b.mismatch}</Note> : null}
+          {error ? <Note tone="error">{error}</Note> : null}
+          {saved ? <Note tone="success">{b.saved(saved)}</Note> : null}
+          <Action
+            label={b.save}
+            glyph="share"
+            busy={busy}
+            disabled={short || repeat !== passphrase}
+            onPress={async () => {
+              if (busy) return;
+              setBusy(true);
+              setError('');
+              setSaved('');
+              try {
+                const confirmed = await duringSystemPrompt(() =>
+                  requireUnlock(b.prompt),
+                );
+                if (!confirmed) throw new Error(b.unconfirmed);
+                const result = await exportFullBackup(passphrase);
+                if (result) {
+                  setSaved(result.file);
+                  setPassphrase('');
+                  setRepeat('');
+                  haptics.success();
+                }
+              } catch (reason) {
+                setError(reason instanceof Error ? reason.message : b.failed);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+        </View>
+      ) : null}
+    </View>
   );
 }
 
@@ -1996,6 +2157,124 @@ export function SettingsScreen({
 
 const styles = StyleSheet.create({
   stack: { gap: space.md },
+  backupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+  },
+  backupSummary: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+  },
+  backupSummaryText: {
+    ...type.caption,
+    color: palette.steam,
+    flexShrink: 1,
+  },
+  helpButton: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: palette.mocha,
+    borderWidth: 1,
+    borderColor: palette.husk,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backupCard: {
+    backgroundColor: palette.roast,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: palette.husk,
+    padding: space.md,
+    gap: space.sm,
+  },
+  backupCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+  },
+  backupCardTitle: {
+    ...type.label,
+    color: palette.cream,
+    flexShrink: 1,
+  },
+  statusBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xxs,
+    borderRadius: radius.pill,
+  },
+  statusBadgeOn: { backgroundColor: palette.sageSoft },
+  statusBadgeError: { backgroundColor: palette.radishSoft },
+  statusBadgeOff: { backgroundColor: palette.cocoa },
+  statusDotOn: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: palette.sage,
+  },
+  statusBadgeText: { ...type.meta, fontWeight: '600' },
+  statusTextOn: { color: palette.sage },
+  statusTextError: { color: palette.radish },
+  statusTextOff: { color: palette.dust },
+  providerRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: space.xs,
+  },
+  providerPill: {
+    flexGrow: 1,
+    flexBasis: 110,
+    minHeight: 40,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    borderRadius: radius.pill,
+    backgroundColor: palette.mocha,
+    borderWidth: 1,
+    borderColor: palette.husk,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  providerPillLabel: {
+    ...type.label,
+    textAlign: 'center',
+  },
+  folderChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: space.xs,
+  },
+  folderChip: {
+    paddingHorizontal: space.sm,
+    paddingVertical: space.xs,
+    borderRadius: radius.pill,
+    backgroundColor: palette.mocha,
+    borderWidth: 1,
+    borderColor: palette.husk,
+  },
+  folderChipLabel: {
+    ...type.caption,
+    color: palette.steam,
+    fontWeight: '600',
+  },
+  backupLinks: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+  },
+  backupDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: palette.husk,
+  },
   // Auto-pay's limit: the share and its sats on one line that wraps at
   // large text, the share's figures large and tabular.
   limitReadout: {
