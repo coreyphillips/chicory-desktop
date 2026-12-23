@@ -579,6 +579,19 @@ async function startManager({
 		})
 	);
 
+	// Adopt guardian locators (and recoverable transport credentials) from the
+	// best retrieved peer-storage capsule and restart into guardian mode.
+	api.post(
+		'/wallets/:id/recovery/adopt-capsule-guardians',
+		asyncHandler(async (req, res) => {
+			const { mode } = req.body || {};
+			res.json({
+				ok: true,
+				result: await manager.adoptCapsuleGuardians(req.params.id, { mode: mode || 'quorum' })
+			});
+		})
+	);
+
 	api.get('/wallets/:id/logs', (req, res) =>
 		res.json({ ok: true, result: manager.logs(req.params.id) })
 	);

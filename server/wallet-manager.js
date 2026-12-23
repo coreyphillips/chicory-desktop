@@ -1052,7 +1052,7 @@ class WalletManager {
 		return next;
 	}
 
-	_normalizeRecovery(mode, existing, autoApply) {
+	_normalizeRecovery(mode, existing, autoApply, explicitGuardians) {
 		const current = existing || { mode: 'off', guardians: [] };
 		const resolvedMode = mode === undefined ? current.mode || 'off' : mode;
 		if (!isRecoveryMode(resolvedMode)) {
@@ -1073,6 +1073,30 @@ class WalletManager {
 			);
 		}
 		let guardians = current.guardians || [];
+		if (explicitGuardians !== undefined) {
+			let normalized;
+			try {
+				normalized = validateGuardianSet(
+					Array.isArray(explicitGuardians)
+						? explicitGuardians.map((item) =>
+								item && typeof item === 'object' && typeof item.guardianId === 'string' && typeof item.url === 'string'
+									? `${item.guardianId}@${item.url}`
+									: item
+						  )
+						: explicitGuardians
+				);
+			} catch (err) {
+				throw httpError(400, 'BAD_GUARDIANS', err.message);
+			}
+			if (isGuardianMode(resolvedMode)) {
+				if (normalized.length !== GUARDIAN_SET_SIZE) {
+					throw httpError(400, 'NO_GUARDIANS', `Guardian modes need ${GUARDIAN_SET_SIZE} distinct guardians.`);
+				}
+				guardians = normalized;
+			} else if (normalized.length > 0) {
+				throw httpError(400, 'BAD_GUARDIANS', `Guardians cannot be configured in "${resolvedMode}" mode.`);
+			}
+		}
 		if (isGuardianMode(resolvedMode) && guardians.length === 0) {
 			guardians = this.recoveryGuardians();
 			if (guardians.length !== GUARDIAN_SET_SIZE) {
@@ -1116,6 +1140,7 @@ class WalletManager {
 		announce,
 		onchainOnly,
 		recoveryMode,
+		recoveryGuardians,
 		recoveryAutoApply,
 		guardianServe,
 		lfbw: lfbwInput,
@@ -1131,7 +1156,7 @@ class WalletManager {
 			const created = await this._provision({
 				name, network: source.network, imported: true, familyId: source.familyId, electrum, allowChainMismatch,
 				mnemonic: source.mnemonic, tor, networkMode, iroh, publicHost, announce, onchainOnly, recoveryMode,
-				recoveryAutoApply, guardianServe, lfbw: lfbwInput, ffor: fforInput
+				recoveryGuardians, recoveryAutoApply, guardianServe, lfbw: lfbwInput, ffor: fforInput
 			});
 			return { record: created.record, seedFrom: source.from };
 		}
@@ -1161,6 +1186,7 @@ class WalletManager {
 			announce,
 			onchainOnly,
 			recoveryMode,
+			recoveryGuardians,
 			recoveryAutoApply,
 			guardianServe,
 			lfbw: lfbwInput,
@@ -1246,6 +1272,7 @@ class WalletManager {
 		announce,
 		onchainOnly,
 		recoveryMode,
+		recoveryGuardians,
 		recoveryAutoApply,
 		guardianServe,
 		lfbw: lfbwInput,
@@ -1274,6 +1301,7 @@ class WalletManager {
 			announce,
 			onchainOnly,
 			recoveryMode,
+			recoveryGuardians,
 			recoveryAutoApply,
 			guardianServe,
 			lfbw: lfbwInput,
@@ -1308,6 +1336,7 @@ class WalletManager {
 		announce,
 		onchainOnly,
 		recoveryMode,
+		recoveryGuardians,
 		recoveryAutoApply,
 		guardianServe,
 		lfbw: lfbwInput,
@@ -1324,7 +1353,12 @@ class WalletManager {
 		if (imported) this._assertImportIdentityAvailable(net, mnemonic);
 		// Channel backup is a Lightning concern; an on-chain only wallet is
 		// created without it (the dashboard does not offer the choice there).
-		const recovery = this._normalizeRecovery(onchainOnly ? 'off' : recoveryMode, null, recoveryAutoApply);
+		const recovery = this._normalizeRecovery(
+			onchainOnly ? 'off' : recoveryMode,
+			null,
+			recoveryAutoApply,
+			onchainOnly ? undefined : recoveryGuardians
+		);
 		const id = crypto.randomUUID();
 		// Lightning-first is Lightning too: an on-chain only wallet has no
 		// home channel to keep, so the flag wins over the block.
@@ -1434,6 +1468,7 @@ class WalletManager {
 			announce,
 			onchainOnly,
 			recoveryMode,
+			recoveryGuardians,
 			recoveryAutoApply,
 			guardianServe,
 			lfbw: lfbwInput,
@@ -1458,7 +1493,7 @@ class WalletManager {
 		}
 		// Validate before touching the record, so a refused mode leaves the
 		// wallet exactly as it was.
-		const recovery = this._normalizeRecovery(recoveryMode, rec.recovery, recoveryAutoApply);
+		const recovery = this._normalizeRecovery(recoveryMode, rec.recovery, recoveryAutoApply, recoveryGuardians);
 		// A wallet other wallets depend on for their home channel cannot stop
 		// serving them by a flag flip: they would lose inbound, direct
 		// funding and their channelize path at once.
@@ -1684,7 +1719,11 @@ class WalletManager {
 		// rides along even for an on-chain only wallet: the parked node still
 		// watches its channels, and a journal that promised quorum refuses to
 		// run without its barrier.
-		Object.assign(env, recoveryEnv(rec.recovery));
+		const recEnv = recoveryEnv(rec.recovery);
+		if (rec.recovery && rec.recovery.hasGuardianAuth) {
+			delete recEnv.BEIGNET_RECOVERY_GUARDIANS;
+		}
+		Object.assign(env, recEnv);
 		// Serve the reference guardian to other beignet nodes at this wallet's
 		// Lightning address (beignet #699). Open, no token: the pool only works
 		// if strangers can register, and BOLT 8 already encrypts the session;
@@ -3115,6 +3154,69 @@ class WalletManager {
 		} finally {
 			exportKey.fill(0);
 		}
+	}
+
+	/**
+	 * Adopt guardian locators (and any recoverable transport credentials) from
+	 * the best retrieved peer-storage Recovery Capsule, switch this wallet to
+	 * quorum (or async-remote) mode, and restart the daemon into restore-required
+	 * so the owner can complete live channel resumption via POST /recovery/restore.
+	 */
+	async adoptCapsuleGuardians(id, { mode = 'quorum' } = {}) {
+		const rec = this.registry.get(id);
+		if (!rec) throw httpError(404, 'NOT_FOUND', 'Wallet not found');
+		if (!isGuardianMode(mode)) {
+			throw httpError(400, 'BAD_RECOVERY_MODE', 'Capsule guardians require quorum or async-remote recovery mode.');
+		}
+		if (!this.runtimeState(id).proc) {
+			throw httpError(503, 'NOT_RUNNING', 'Start the wallet so it can retrieve its capsule from the primary node first.');
+		}
+		let revealed;
+		try {
+			revealed = await this._daemonCall(rec, 'POST', '/recovery/capsule-guardians', { confirm: true });
+		} catch (err) {
+			throw httpError(err.code === 'CAPSULE_RESTORE_NO_CANDIDATES' ? 409 : 502, err.code || 'DAEMON_ERROR', err.message);
+		}
+		const entries = Array.isArray(revealed?.entries) ? revealed.entries : [];
+		if (entries.length !== GUARDIAN_SET_SIZE) {
+			throw httpError(
+				409,
+				'NO_CAPSULE_GUARDIANS',
+				`The retrieved capsule carries ${entries.length} guardian(s); ${GUARDIAN_SET_SIZE} are required for guardian restore.`
+			);
+		}
+		const publicEntries = validateGuardianSet(entries.map((entry) => `${entry.guardianId}@${entry.url}`));
+		const hasAuth = entries.some((entry) => entry && entry.auth !== undefined);
+		const p = this.paths(id);
+		const configPath = path.join(p.data, 'config.json');
+		if (hasAuth) {
+			let existingCfg = {};
+			try {
+				existingCfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+			} catch {
+				existingCfg = {};
+			}
+			fs.mkdirSync(p.data, { recursive: true, mode: 0o700 });
+			fs.writeFileSync(
+				configPath,
+				JSON.stringify({ ...existingCfg, recoveryGuardians: entries }, null, 2),
+				{ mode: 0o600 }
+			);
+		}
+		rec.recovery = {
+			mode,
+			guardians: publicEntries,
+			...(hasAuth ? { hasGuardianAuth: true } : {})
+		};
+		rec.updatedAt = nowIso();
+		this.registry.upsert(rec);
+		await this.stopWallet(id);
+		await this.startWallet(id);
+		return {
+			record: this.publicRecord(id),
+			guardians: publicEntries,
+			mode
+		};
 	}
 
 	_writeSecret(file, entry) {
