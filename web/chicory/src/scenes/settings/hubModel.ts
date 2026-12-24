@@ -30,6 +30,7 @@ export { answering };
 /** The rows of the hub: each is a setting, a way to look, or a way out. */
 export type HubRow =
   | 'recovery'
+  | 'channelRecovery'
   | 'primary'
   | 'network'
   | 'fullBackup'
@@ -77,6 +78,8 @@ export interface HubEntry {
 export interface HubShape {
   /** The recovery phrase is still to be saved, so it leads the page. */
   lead: boolean;
+  /** The host exposes peer-storage and guardian channel recovery controls. */
+  channelRecovery?: boolean;
   /** The engine can empty the wallet to an address. */
   drain: boolean;
   /** This phone can erase its wallets (device mode). */
@@ -106,6 +109,7 @@ export function rowsOf(group: HubGroup, shape: HubShape): HubRow[] {
     case 'wallet':
       return [
         ...(shape.lead ? [] : (['recovery'] as const)),
+        ...(shape.channelRecovery ? (['channelRecovery'] as const) : []),
         'primary',
         'network',
         ...(shape.fullBackup ? (['fullBackup'] as const) : []),

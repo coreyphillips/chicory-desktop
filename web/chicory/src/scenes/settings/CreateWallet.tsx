@@ -30,6 +30,7 @@ import {
   Note,
   Section,
   Title,
+  Toggle,
   testNetwork,
 } from './ui';
 
@@ -84,6 +85,9 @@ export function CreateWalletScreen({
   const phraseWords = countWords(phrase);
   const phraseReady = phraseBloom(phraseWords).ready;
   const [config, setConfig] = useState<HostConfig | null>(null);
+  const [restoreChannels, setRestoreChannels] = useState(true);
+  const [useGuardians, setUseGuardians] = useState(false);
+  const [guardians, setGuardians] = useState<[string, string, string]>(['', '', '']);
   // Which existing wallet, if any, will supply this one's recovery phrase.
   // Creating a wallet on another network reuses the original seed, but the flow
   // said nothing about it, so it read as an entirely new wallet.
@@ -96,6 +100,15 @@ export function CreateWalletScreen({
   // reuses, unless the owner asks for a separate one.
   const [sourceWallet, setSourceWallet] = useState<SeedSourceWallet | null>(null);
   const [separate, setSeparate] = useState(false);
+  const autoApplyAvailable = config?.recoveryAutoApplyAvailable !== false;
+  const guardiansReady = !useGuardians || guardians.every(g => g.trim().length > 0);
+  const setGuardianSlot = (index: 0 | 1 | 2, value: string) => {
+    setGuardians(prev => {
+      const next: [string, string, string] = [prev[0], prev[1], prev[2]];
+      next[index] = value;
+      return next;
+    });
+  };
   useEffect(() => {
     let active = true;
     seedSourceNetwork()
@@ -174,7 +187,19 @@ export function CreateWalletScreen({
         ...(profile?.electrum.host.trim()
           ? { electrum: profile.electrum }
           : {}),
-        ...(restoring ? { mnemonic: phrase } : {}),
+        ...(restoring
+          ? {
+              mnemonic: phrase,
+              ...(useGuardians
+                ? {
+                    recoveryMode: 'quorum',
+                    recoveryGuardians: guardians.map(g => g.trim()),
+                  }
+                : restoreChannels && autoApplyAvailable
+                  ? { recoveryAutoApply: true }
+                  : {}),
+            }
+          : {}),
         // The service reads the phrase itself; only the reference is sent.
         ...(source && sourceWallet ? { seedFrom: { walletId: sourceWallet.walletId, network: sourceWallet.network } } : {}),
       } as Parameters<WalletAdapter['createWallet']>[0]);
@@ -357,7 +382,11 @@ export function CreateWalletScreen({
           style={styles.stack}
         >
           <Note tone="warning" glyph="bolt">
-            {words.restoreNote}
+            {useGuardians
+              ? 'With 3 Quorum Guardians, Chicory fences the old device and resumes spending and receiving on your existing channels without closing them.'
+              : restoreChannels && autoApplyAvailable
+                ? 'Chicory will ask your primary node for your encrypted channel backup to restore channel balances without force-closing, and detect Quorum Guardians automatically if configured. Make sure the previous device is stopped.'
+                : words.restoreNote}
           </Note>
           <PhraseBloom count={phraseWords} test={test} wilted={refused} />
           <Field
@@ -375,6 +404,43 @@ export function CreateWalletScreen({
             }
             secureTextEntry={false}
             editable={!busy}
+          />
+          {autoApplyAvailable && !useGuardians ? (
+            <Section>
+              <Toggle
+                label="Previous device is stopped (restore channels from primary node)"
+                accessibilityLabel="Confirm the previous device is stopped and ask the primary node for your encrypted channel backup on restore"
+                value={restoreChannels}
+                disabled={busy}
+                onValueChange={setRestoreChannels}
+              />
+            </Section>
+          ) : null}
+          {useGuardians ? (
+            <Section>
+              {([0, 1, 2] as const).map(idx => (
+                <Field
+                  key={idx}
+                  label={`Quorum guardian ${idx + 1}`}
+                  value={guardians[idx]}
+                  onChangeText={val => setGuardianSlot(idx, val)}
+                  mono
+                  multiline
+                  autoCapitalize="none"
+                  editable={!busy}
+                  placeholder="64-hex-pubkey@https://... or bolt8://..."
+                />
+              ))}
+            </Section>
+          ) : null}
+          <Link
+            label={
+              useGuardians
+                ? 'Discover guardians automatically from primary node instead'
+                : 'Enter 3 Quorum Guardians manually'
+            }
+            disabled={busy}
+            onPress={() => setUseGuardians(value => !value)}
           />
         </Reanimated.View>
       ) : null}
@@ -436,7 +502,9 @@ export function CreateWalletScreen({
         glyph={restoring ? 'restore' : 'sprout'}
         busy={busy}
         disabled={
-          !name.trim() || !primary.trim() || (restoring && !phraseReady)
+          !name.trim() ||
+          !primary.trim() ||
+          (restoring && (!phraseReady || !guardiansReady))
         }
         onPress={create}
       />

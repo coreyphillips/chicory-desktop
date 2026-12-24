@@ -403,6 +403,40 @@ async function startManager({
 		})
 	);
 
+	// Opt-in encrypted cloud backup (synced cloud folder or WebDAV / Nextcloud).
+	api.get('/backup/cloud', (req, res) => {
+		res.setHeader('Cache-Control', 'no-store');
+		res.json({ ok: true, result: manager.getCloudBackupStatus() });
+	});
+	api.put(
+		'/backup/cloud',
+		asyncHandler(async (req, res) => {
+			res.setHeader('Cache-Control', 'no-store');
+			res.json({ ok: true, result: await manager.configureCloudBackup(req.body || {}) });
+		})
+	);
+	api.post(
+		'/backup/cloud/sync',
+		asyncHandler(async (req, res) => {
+			res.setHeader('Cache-Control', 'no-store');
+			res.json({ ok: true, result: await manager.syncCloudBackupNow() });
+		})
+	);
+	api.post(
+		'/backup/cloud/inspect',
+		asyncHandler(async (req, res) => {
+			res.setHeader('Cache-Control', 'no-store');
+			res.json({ ok: true, result: await manager.inspectCloudBackup(req.body || {}) });
+		})
+	);
+	api.post(
+		'/backup/cloud/restore',
+		asyncHandler(async (req, res) => {
+			res.setHeader('Cache-Control', 'no-store');
+			res.json({ ok: true, result: await manager.restoreCloudBackup(req.body || {}) });
+		})
+	);
+
 	// A beignet node's Lightning URI to a guardian entry, asked through any
 	// running Lightning wallet's daemon; adopts nothing (beignet #699).
 	api.post(
@@ -576,6 +610,19 @@ async function startManager({
 		asyncHandler(async (req, res) => {
 			const { guardians } = req.body || {};
 			res.json({ ok: true, result: await manager.rotateGuardians(req.params.id, guardians) });
+		})
+	);
+
+	// Adopt guardian locators (and recoverable transport credentials) from the
+	// best retrieved peer-storage capsule and restart into guardian mode.
+	api.post(
+		'/wallets/:id/recovery/adopt-capsule-guardians',
+		asyncHandler(async (req, res) => {
+			const { mode } = req.body || {};
+			res.json({
+				ok: true,
+				result: await manager.adoptCapsuleGuardians(req.params.id, { mode: mode || 'quorum' })
+			});
 		})
 	);
 

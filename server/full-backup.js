@@ -32,8 +32,16 @@ const HEADER_BYTES = MAGIC.length + 5 + 16 + 12 + 32 + 16 + 12;
 const TAG_BYTES = 16;
 const WALLET_ID = /^[a-zA-Z0-9-]{1,64}$/;
 const DATABASE_NAME = /^(?:[a-z0-9_-]{1,32}\.db|guardian\/[a-zA-Z0-9_-]{1,64}\.sqlite)$/;
-const DATA_FILES = new Set(['channels.scb']);
-const HISTORY_FILES = new Set(['channel-events.jsonl', 'direct-funding-fallbacks.jsonl']);
+const DATA_FILES = new Set(['channels.scb', 'beignet-config.json']);
+const HISTORY_FILES = new Set([
+  'channel-events.jsonl',
+  'direct-funding-fallbacks.jsonl',
+  'browser-wallet.json',
+  'drains.json',
+  'drain-pause.json',
+  'payment-notes.enc',
+  'payment-notes.key',
+]);
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 function failure(code, message, status = 400) {
@@ -44,6 +52,11 @@ function passphraseBytes(passphrase) {
   if (typeof passphrase !== 'string' || [...passphrase.normalize('NFKC')].length < MIN_PASSPHRASE)
     throw failure('PASSPHRASE_TOO_SHORT', `Use a passphrase of at least ${MIN_PASSPHRASE} characters for a full backup.`);
   return Buffer.from(passphrase.normalize('NFKC'), 'utf8');
+}
+
+function assertPassphrase(passphrase) {
+  const bytes = passphraseBytes(passphrase);
+  bytes.fill(0);
 }
 
 function checkKdf({ logN, r, p }) {
@@ -183,16 +196,22 @@ function validatePayload(payload) {
     if (typeof record.network !== 'string' || !record.network) throw bad(`wallet ${record.id} has no network`);
     if (typeof wallet.mnemonic !== 'string' || wallet.mnemonic.trim().split(/\s+/).length < 12)
       throw bad(`wallet ${record.id} has no recovery phrase`);
-    if (typeof wallet.apiToken !== 'string' || !/^[a-f0-9]{32,128}$/.test(wallet.apiToken))
-      throw bad(`wallet ${record.id} has no service token`);
-    if (!Array.isArray(wallet.databases)) throw bad(`wallet ${record.id} has no database list`);
+    const isMobileBundle = payload.databaseEncoding === 'mobile-bundle';
+    if (wallet.apiToken !== undefined || !isMobileBundle) {
+      if (typeof wallet.apiToken !== 'string' || !/^[a-f0-9]{32,128}$/.test(wallet.apiToken))
+        throw bad(`wallet ${record.id} has no service token`);
+    }
+    const databases = wallet.databases ?? (isMobileBundle ? [] : null);
+    if (!Array.isArray(databases)) throw bad(`wallet ${record.id} has no database list`);
     const names = new Set();
-    for (const database of wallet.databases) {
+    for (const database of databases) {
       if (!DATABASE_NAME.test(String(database?.name)) || names.has(database.name))
         throw bad(`wallet ${record.id} names an unsafe or repeated database`);
       names.add(database.name);
       base64Field(database.content, 'database');
     }
+    if (wallet.scb !== undefined && typeof wallet.scb !== 'string')
+      throw bad(`wallet ${record.id} has an invalid static channel backup`);
     for (const [name, content] of Object.entries(wallet.files ?? {})) {
       if (!DATA_FILES.has(name)) throw bad(`wallet ${record.id} names an unexpected file`);
       base64Field(content, 'file');
@@ -210,5 +229,5 @@ function validatePayload(payload) {
 module.exports = {
   MAGIC, FORMAT, KIND, DEFAULT_KDF, KDF_LIMITS, MIN_PASSPHRASE, MAX_ARCHIVE_BYTES, HEADER_BYTES,
   DATABASE_NAME, DATA_FILES, HISTORY_FILES,
-  createExportKey, databaseKey, seal, open, validatePayload, readHeader,
+  assertPassphrase, createExportKey, databaseKey, seal, open, validatePayload, readHeader,
 };

@@ -1,12 +1,27 @@
 import { WalletClient, WalletError } from '@beignet/wallet-core';
-import type { ActivityStore, WalletRecord, CreatedWallet, CreateWalletInput, ElectrumServer, Network } from '@beignet/wallet-core';
+import type { ActivityStore, WalletRecord, CreatedWallet, CreateWalletInput, ElectrumServer, HostConfig, Network } from '@beignet/wallet-core';
 
 import type { PaymentNote, PaymentNoteStore } from '../chicory/src/services/paymentNotes.ts';
+import type {
+  ChannelRecoveryAdapter,
+  DetailedRecoveryStatus,
+  GuardianCandidate,
+  RecoveryChannelDetail,
+  RecoveryMode,
+  RecoveryRestoreResult,
+  ResolvedGuardian,
+  SelfCloseQuote,
+} from '../chicory/src/services/recovery.ts';
 
 /** The wallet whose recovery phrase a new wallet on another network reuses. */
 export interface SeedReference { walletId: string; network: Network; nodeId?: string }
-/** One client's create request, for the transport to send its seed reference. */
-interface PendingCreate { seedFrom?: SeedReference }
+/** One client's create request, for the transport to send its seed or recovery options. */
+interface PendingCreate {
+  seedFrom?: SeedReference;
+  recoveryAutoApply?: boolean;
+  recoveryMode?: RecoveryMode;
+  recoveryGuardians?: string[];
+}
 
 // These satisfy wallet-core's remote-host connection shape. Neither value is a
 // credential or a network destination: the injected transport consumes both.
@@ -56,13 +71,30 @@ export function createSameOriginWalletFetch(
     // A restore must go through its separate import route, exactly once.
     if (method === 'POST' && path === '/api/wallets' && typeof body === 'string') {
       const inputBody = JSON.parse(body);
+      const nextBody: Record<string, unknown> = { ...inputBody };
+      let mutated = false;
       if (Object.prototype.hasOwnProperty.call(inputBody, 'mnemonic')) {
         path = '/api/wallets/import';
       } else if (pending.seedFrom) {
         // The service reads the named wallet's phrase itself. Only the
         // reference travels, never the phrase.
-        body = JSON.stringify({ ...inputBody, seedFrom: pending.seedFrom });
+        nextBody.seedFrom = pending.seedFrom;
+        mutated = true;
       }
+      if (
+        pending.recoveryAutoApply !== undefined ||
+        pending.recoveryMode !== undefined ||
+        pending.recoveryGuardians !== undefined
+      ) {
+        const nextMode = pending.recoveryMode ?? inputBody.recoveryMode;
+        if (nextMode !== undefined) nextBody.recoveryMode = nextMode;
+        if (pending.recoveryGuardians !== undefined) nextBody.recoveryGuardians = pending.recoveryGuardians;
+        if (pending.recoveryAutoApply === true && nextMode === 'peer-storage') {
+          nextBody.recoveryAutoApply = true;
+        }
+        mutated = true;
+      }
+      if (mutated) body = JSON.stringify(nextBody);
     }
 
     const response = await request(path, {
@@ -121,7 +153,7 @@ interface StartRecord {
 /** What the engine says of a peer. */
 interface Peer { pubkey?: string; state?: string; connected?: boolean }
 
-export class UmbrelWalletClient extends WalletClient {
+export class UmbrelWalletClient extends WalletClient implements ChannelRecoveryAdapter {
   // wallet-core's pinned runtime provides this transport method. Declaring its
   // existing signature lets host settings and stop actions use its response and
   // uncertain-result handling too, without duplicating payment transport code.
@@ -158,15 +190,42 @@ export class UmbrelWalletClient extends WalletClient {
    * inside the local service, for a wallet on another network. The reference
    * applies to this one request only.
    */
-  override async createWallet(input?: CreateWalletInput & { seedFrom?: SeedReference }): Promise<CreatedWallet> {
-    const { seedFrom, ...rest } = input ?? {};
-    if (!seedFrom) return super.createWallet(rest);
-    if (rest.mnemonic !== undefined)
+  override async createWallet(
+    input?: CreateWalletInput & {
+      seedFrom?: SeedReference;
+      recoveryAutoApply?: boolean;
+      recoveryMode?: RecoveryMode;
+      recoveryGuardians?: string[];
+    },
+  ): Promise<CreatedWallet> {
+    const { seedFrom, recoveryAutoApply, recoveryMode, recoveryGuardians, ...rest } = input ?? {};
+    const hasPending =
+      seedFrom !== undefined ||
+      recoveryAutoApply !== undefined ||
+      recoveryMode !== undefined ||
+      recoveryGuardians !== undefined;
+    if (!hasPending) return super.createWallet(rest);
+    if (seedFrom && rest.mnemonic !== undefined)
       throw new WalletError('A restored phrase and a reused phrase cannot be combined.', 'INVALID_PARAMS');
     if (this.pendingCreate.seedFrom) throw new WalletError('Wait for the current wallet to be created.', 'ACTION_IN_PROGRESS');
-    this.pendingCreate.seedFrom = { walletId: seedFrom.walletId, network: seedFrom.network, ...(seedFrom.nodeId ? { nodeId: seedFrom.nodeId } : {}) };
-    try { return await super.createWallet(rest); }
-    finally { this.pendingCreate.seedFrom = undefined; }
+    if (seedFrom) {
+      this.pendingCreate.seedFrom = {
+        walletId: seedFrom.walletId,
+        network: seedFrom.network,
+        ...(seedFrom.nodeId ? { nodeId: seedFrom.nodeId } : {}),
+      };
+    }
+    this.pendingCreate.recoveryAutoApply = recoveryAutoApply;
+    this.pendingCreate.recoveryMode = recoveryMode;
+    this.pendingCreate.recoveryGuardians = recoveryGuardians;
+    try {
+      return await super.createWallet(rest);
+    } finally {
+      this.pendingCreate.seedFrom = undefined;
+      this.pendingCreate.recoveryAutoApply = undefined;
+      this.pendingCreate.recoveryMode = undefined;
+      this.pendingCreate.recoveryGuardians = undefined;
+    }
   }
 
   /**
@@ -178,7 +237,26 @@ export class UmbrelWalletClient extends WalletClient {
     const record = await this._record() as StartRecord;
     if (record.status === 'error')
       return { running: false, primaryConnected: false, failed: record.lastStartError?.message || 'The wallet could not start.' };
-    if (!record.healthy) return { running: false, primaryConnected: false };
+    if (!record.healthy) {
+      const id = this.connection.walletId;
+      const recMode = (record as { recovery?: { mode?: string } }).recovery?.mode;
+      if (id && (recMode === 'quorum' || recMode === 'async-remote')) {
+        const status = (await this._request(
+          `/wallets/${encodeURIComponent(id)}/api/recovery/status`,
+          'GET',
+          undefined,
+          true,
+        ).catch(() => null)) as { state?: string } | null;
+        if (status?.state === 'restore-required') {
+          return {
+            running: false,
+            primaryConnected: false,
+            failed: 'Your Quorum Guardians hold channel state for this wallet. Open Channel recovery to restore live channels.',
+          };
+        }
+      }
+      return { running: false, primaryConnected: false };
+    }
     // Every ranked primary counts (coreyphillips/beignet#1924); a record
     // from an engine with one primary names that one alone.
     const keys = (record.lfbw?.primaries ?? [])
@@ -239,6 +317,217 @@ export class UmbrelWalletClient extends WalletClient {
         'WALLET_CHANGED',
       );
     }
+  }
+
+  private requireWalletId(): string {
+    const id = this.connection.walletId;
+    if (!id) throw new WalletError('Choose a wallet first.', 'NO_WALLET');
+    return id;
+  }
+
+  async getDetailedRecoveryStatus(): Promise<DetailedRecoveryStatus> {
+    const id = this.requireWalletId();
+    const [raw, record, cfg, liveChannels] = await Promise.all([
+      this._request(`/wallets/${encodeURIComponent(id)}/api/recovery/status`, 'GET', undefined, true) as Promise<Record<string, any>>,
+      this._request(`/api/wallets/${encodeURIComponent(id)}`, 'GET', undefined, true).catch(() => null) as Promise<Record<string, any> | null>,
+      this._request('/api/config', 'GET', undefined, true).catch(() => null) as Promise<(HostConfig & { guardianHostingAvailable?: boolean; guardianRotationAvailable?: boolean }) | null>,
+      this._request(`/wallets/${encodeURIComponent(id)}/api/channels`, 'GET', undefined, true).catch(() => []) as Promise<Array<Record<string, any>>>,
+    ]);
+    const liveById = new Map<string, Record<string, any>>();
+    if (Array.isArray(liveChannels)) {
+      for (const ch of liveChannels) {
+        if (typeof ch?.channelId === 'string') {
+          liveById.set(ch.channelId, ch);
+        }
+      }
+    }
+    const rawChannels = Array.isArray(raw?.node?.channels) ? raw.node.channels : [];
+    const seen = new Set<string>();
+    const channels: RecoveryChannelDetail[] = [];
+    for (const ch of rawChannels) {
+      if (typeof ch?.channelId !== 'string') continue;
+      seen.add(ch.channelId);
+      const extra = liveById.get(ch.channelId);
+      channels.push({
+        channelId: ch.channelId,
+        status: String(ch.status || extra?.state || 'unknown'),
+        localBalanceSats: typeof extra?.localBalanceSats === 'number' ? extra.localBalanceSats : undefined,
+        capacitySats: typeof extra?.capacitySats === 'number' ? extra.capacitySats : undefined,
+        restoreRecencyUnproven: ch.restoreRecencyUnproven === true || extra?.restoreRecencyUnproven === true,
+        reestablishRecencyUnproven: ch.reestablishRecencyUnproven === true || extra?.reestablishRecencyUnproven === true,
+        reestablishSecretMissing: ch.reestablishSecretMissing === true || extra?.reestablishSecretMissing === true,
+        restoreRevokedRisk: ch.restoreRevokedRisk === true || extra?.restoreRevokedRisk === true,
+        fundingUnidentified: ch.fundingUnidentified === true || extra?.fundingUnidentified === true,
+      });
+    }
+    for (const [channelId, extra] of liveById.entries()) {
+      if (seen.has(channelId)) continue;
+      channels.push({
+        channelId,
+        status: String(extra?.state || extra?.status || 'unknown'),
+        localBalanceSats: typeof extra?.localBalanceSats === 'number' ? extra.localBalanceSats : undefined,
+        capacitySats: typeof extra?.capacitySats === 'number' ? extra.capacitySats : undefined,
+        restoreRecencyUnproven: extra?.restoreRecencyUnproven === true,
+        reestablishRecencyUnproven: extra?.reestablishRecencyUnproven === true,
+        reestablishSecretMissing: extra?.reestablishSecretMissing === true,
+        restoreRevokedRisk: extra?.restoreRevokedRisk === true,
+        fundingUnidentified: extra?.fundingUnidentified === true,
+      });
+    }
+    const best = raw?.capsules?.best ?? null;
+    const guardians = Array.isArray(record?.recovery?.guardians)
+      ? record.recovery.guardians.filter((g: unknown): g is string => typeof g === 'string')
+      : [];
+    const autoApplyPhase = (raw?.autoApply?.phase || 'idle') as DetailedRecoveryStatus['autoApply']['phase'];
+    const autoApplyEnabled = raw?.autoApply?.enabled === true;
+    const importPending =
+      raw?.importPending === true ||
+      (autoApplyEnabled &&
+        (autoApplyPhase === 'idle' || autoApplyPhase === 'settling' || autoApplyPhase === 'applying'));
+    return {
+      walletId: id,
+      mode: (raw?.mode || record?.recovery?.mode || 'peer-storage') as RecoveryMode,
+      state: (raw?.state || 'running') as DetailedRecoveryStatus['state'],
+      importPending,
+      importComplete: raw?.importComplete === true || autoApplyPhase === 'applied',
+      autoApply: {
+        enabled: autoApplyEnabled,
+        phase: autoApplyPhase,
+        lastReason: typeof raw?.autoApply?.lastReason === 'string' ? raw.autoApply.lastReason : null,
+      },
+      capsules: {
+        candidates: Number(raw?.capsules?.candidates || 0),
+        best: best
+          ? {
+              fromPeer: String(best.fromPeer || ''),
+              channelCount: Number(best.channelCount || 0),
+              writerEpoch: String(best.writerEpoch || '0'),
+              latestSequence: String(best.latestSequence || '0'),
+              guardians: Array.isArray(best.guardians) ? best.guardians : [],
+            }
+          : null,
+      },
+      guardians,
+      guardianServe: record?.guardianServe === true,
+      guardianHostingAvailable: cfg?.guardianHostingAvailable === true,
+      guardianRotationAvailable: cfg?.guardianRotationAvailable === true,
+      channels,
+      heldChannels: channels.filter(
+        (ch) =>
+          (ch.restoreRecencyUnproven || ch.reestablishRecencyUnproven) &&
+          !ch.restoreRevokedRisk,
+      ),
+      revokedChannels: channels.filter((ch) => ch.restoreRevokedRisk),
+    };
+  }
+
+  async adoptCapsuleGuardians(mode: 'quorum' | 'async-remote' = 'quorum'): Promise<void> {
+    const id = this.requireWalletId();
+    this.selectWallet(id);
+    await this._request(`/api/wallets/${encodeURIComponent(id)}/recovery/adopt-capsule-guardians`, 'POST', { mode });
+  }
+
+  async adoptAndRestoreCapsuleGuardians(mode: 'quorum' | 'async-remote' = 'quorum'): Promise<RecoveryRestoreResult> {
+    const id = this.requireWalletId();
+    this.selectWallet(id);
+    await this._request(`/api/wallets/${encodeURIComponent(id)}/recovery/adopt-capsule-guardians`, 'POST', { mode });
+    return (await this._request(`/wallets/${encodeURIComponent(id)}/api/recovery/restore`, 'POST', {
+      confirm: true,
+    })) as RecoveryRestoreResult;
+  }
+
+  async restoreFromGuardians(): Promise<RecoveryRestoreResult> {
+    const id = this.requireWalletId();
+    return (await this._request(`/wallets/${encodeURIComponent(id)}/api/recovery/restore`, 'POST', {
+      confirm: true,
+    })) as RecoveryRestoreResult;
+  }
+
+  async restoreFromCapsule(unfenced = false): Promise<RecoveryRestoreResult> {
+    const id = this.requireWalletId();
+    return (await this._request(`/wallets/${encodeURIComponent(id)}/api/recovery/restore-capsule`, 'POST', {
+      confirm: true,
+      ...(unfenced ? { unfenced: true } : {}),
+    })) as RecoveryRestoreResult;
+  }
+
+  async cancelPendingPeerRestore(): Promise<void> {
+    const id = this.requireWalletId();
+    this.selectWallet(id);
+    await this._request(`/api/wallets/${encodeURIComponent(id)}`, 'PATCH', {
+      recoveryMode: 'peer-storage',
+      recoveryAutoApply: false,
+    });
+  }
+
+  async updateRecoverySettings(input: {
+    recoveryMode?: RecoveryMode;
+    recoveryGuardians?: string[];
+    recoveryAutoApply?: boolean;
+    guardianServe?: boolean;
+  }): Promise<void> {
+    const id = this.requireWalletId();
+    this.selectWallet(id);
+    await this._request(`/api/wallets/${encodeURIComponent(id)}`, 'PATCH', input);
+  }
+
+  async rotateGuardians(guardians: string[]): Promise<{ generation?: string; retired?: number }> {
+    const id = this.requireWalletId();
+    return (await this._request(`/api/wallets/${encodeURIComponent(id)}/recovery/rotate`, 'POST', {
+      guardians,
+    })) as { generation?: string; retired?: number };
+  }
+
+  async resolveGuardian(uri: string): Promise<ResolvedGuardian> {
+    return (await this._request('/api/recovery/resolve-guardian', 'POST', { uri })) as ResolvedGuardian;
+  }
+
+  async getGuardianCandidates(): Promise<GuardianCandidate[]> {
+    const list = await this._request('/api/guardians/candidates', 'GET', undefined, true);
+    return Array.isArray(list) ? (list as GuardianCandidate[]) : [];
+  }
+
+  async quoteSelfClose(channelId: string): Promise<SelfCloseQuote> {
+    const id = this.requireWalletId();
+    const quote = (await this._request(`/wallets/${encodeURIComponent(id)}/api/channel/close-quote`, 'POST', {
+      channelId,
+      acceptStaleStateRisk: true,
+    })) as Record<string, any>;
+    const feeSats = Number(quote?.feeSats ?? quote?.networkFeeSats ?? quote?.estimatedFeeSats ?? 0);
+    const payoutSats = Number(quote?.amountSats ?? quote?.payoutSats ?? quote?.outputSats ?? 0);
+    const localSats = Number(quote?.localBalanceSats ?? quote?.localSats ?? payoutSats + feeSats);
+    return { channelId, localSats, feeSats, payoutSats };
+  }
+
+  async executeSelfClose(channelId: string, address?: string): Promise<{ txid?: string }> {
+    const id = this.requireWalletId();
+    const res = (await this._request(`/wallets/${encodeURIComponent(id)}/api/channel/close`, 'POST', {
+      channelId,
+      ...(address ? { address } : {}),
+      acceptStaleStateRisk: true,
+    })) as Record<string, any>;
+    if (res && res.ok === false) {
+      throw new WalletError(
+        res.error?.message || res.message || 'Could not close the held channel.',
+        res.error?.code || 'CLOSE_FAILED',
+      );
+    }
+    return { txid: typeof res?.txid === 'string' ? res.txid : undefined };
+  }
+
+  async getStaticChannelBackup(): Promise<{ encoded: string }> {
+    const id = this.requireWalletId();
+    return (await this._request(`/wallets/${encodeURIComponent(id)}/api/backup/scb`, 'GET', undefined, true)) as {
+      encoded: string;
+    };
+  }
+
+  async restoreStaticChannelBackup(encoded: string): Promise<{ recovering?: string[] }> {
+    const id = this.requireWalletId();
+    return (await this._request(`/wallets/${encodeURIComponent(id)}/api/restore/scb`, 'POST', {
+      confirm: true,
+      encoded,
+    })) as { recovering?: string[] };
   }
 }
 
