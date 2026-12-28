@@ -94,6 +94,8 @@ export interface OdometerProps {
   masked?: boolean;
   stale?: boolean;
   variant: OdometerVariant;
+  /** Largest hero face that fits the vertical space around the payment actions. */
+  maxHeroSize?: (typeof HERO_SIZES)[number];
   color?: string;
   /** Drawn before the digits, and dropped while masked. */
   sign?: '+' | '-' | null;
@@ -985,6 +987,7 @@ export function Odometer({
   masked = false,
   stale = false,
   variant,
+  maxHeroSize = HERO_SIZES[0],
   color = palette.cream,
   sign = null,
   room,
@@ -1132,7 +1135,7 @@ export function Odometer({
     room ?? width - 2 * space.xl,
     scale,
   );
-  const base = variant === 'hero' ? HERO_AT[fitted] : VARIANTS[variant];
+  const base = variant === 'hero' ? HERO_AT[Math.min(fitted, maxHeroSize)] : VARIANTS[variant];
   // Each step to another size in the same face keys the figures afresh, so
   // the old ones fade out as the new ones fade in.
   const size = base.fontSize ?? 0;

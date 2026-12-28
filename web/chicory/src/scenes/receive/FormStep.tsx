@@ -244,7 +244,7 @@ export function FormStep({
         </Reanimated.View>
       </View>
       <View style={styles.side}>
-        {error ? <ErrorPip message={error.message} code={error.code} /> : null}
+        {error ? <ErrorPip {...error} /> : null}
       </View>
     </View>
   );

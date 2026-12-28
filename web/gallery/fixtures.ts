@@ -184,7 +184,7 @@ export function receiptOf(
   phase: ReceiveStatus['phase'],
   over: Partial<ReceiveStatus> = {},
 ): ReceiveStatus {
-  const received = { waiting: 0, partial: 4_000, pending: 10_000 };
+  const received = { waiting: 0, partial: 4_000, pending: 10_000, failed: 0 };
   const receivedSats = phase === 'completed' ? 10_000 : received[phase];
   const bitcoin = phase === 'partial' || phase === 'pending';
   const txid = bitcoin ? hex(400) : undefined;

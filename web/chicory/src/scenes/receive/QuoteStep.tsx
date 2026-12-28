@@ -277,9 +277,7 @@ export function QuoteStep({
           )}
         </View>
         <View style={styles.side}>
-          {error ? (
-            <ErrorPip message={error.message} code={error.code} />
-          ) : null}
+          {error ? <ErrorPip {...error} /> : null}
         </View>
       </Reanimated.View>
     </View>

@@ -29,10 +29,11 @@ import { motionReduced } from '../../services/motion';
 import { usePaneActive } from '../../stage/panes/Pane';
 import { space, type as typography } from '../../theme';
 import { BANG, DrawnGlyph } from '../send/DrawnGlyph';
-import { Unplugged } from '../send/LoopingGlyphs';
+import { Barred, Unplugged } from '../send/LoopingGlyphs';
 import type { Focus } from './focus';
 import { Pulse, Spin } from './loops';
 import { refusalLook } from './model';
+import type { Refused } from './model';
 import { useBloom } from './tone';
 
 /**
@@ -391,20 +392,15 @@ function Orbit({ size, color }: { size: number; color: string }) {
 /**
  * Something went wrong with what was just asked, beside the control that
  * asked it (REDESIGN.md 6, Engine errors): a radish bang, or while the
- * primary node is away a honey unplug whose halves drift apart and back
+ * primary node is away a honey unplug whose halves drift apart and back, or
+ * the barred vessel of a channel on `hold` that keeps anyone from paying
  * (`refusalLook`, by the engine's `code`). The bang draws in, its line and
  * then its dot, as Send's does (REDESIGN.md 4). It says nothing on screen; the
  * whole message is its label. Whoever sets it also announces it, so it is
  * not a live region too, which would have Android read it twice.
  */
-export function ErrorPip({
-  message,
-  code,
-}: {
-  message: string;
-  code?: string;
-}) {
-  const look = refusalLook(code);
+export function ErrorPip({ message, code, hold }: Refused) {
+  const look = refusalLook(code, hold);
   const honey = look.tone === 'honey';
   // The disc is 32, in a place a finger can hold to hear it whispered.
   return (
@@ -419,6 +415,8 @@ export function ErrorPip({
         <View style={[styles.errorPip, honey && styles.waitPip]}>
           {look.glyph === 'unplug' ? (
             <Unplugged size={18} color={palette.honey} />
+          ) : look.glyph !== 'bang' ? (
+            <Barred name={look.glyph} size={18} color={palette.honey} />
           ) : (
             <DrawnGlyph
               name="bang"

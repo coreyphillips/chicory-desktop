@@ -48,6 +48,20 @@ The wallet keeps watching the signed funding transaction after releasing
 its own reservations. A mempool eviction can be temporary. A backend
 connection error alone cannot release a coin.
 
+### Local verification on December 28, 2026 (Beignet 0.47.11)
+
+The Desktop manager and encrypted SQLite runtime (`Node 24.22.1`, `Beignet 0.47.11`, `better-sqlite3-multiple-ciphers 13.0.3`, bundled Tor `0.4.9.15`, `@beignet/wallet-core` `169406b`) passed:
+
+- `npm run check`: `tsc --noEmit`, 193/193 platform tests (including `fundingHold.test.ts` and `recoveryClient.test.ts` force-close tests), desktop policy tests, qualification guard tests, 573/573 server tests (including `held-splices.test.js`, `browser-wallet.test.js` cancelled splice-out transitions, and `engine-patches.test.js`), and production Vite build.
+- `npm run runtime:prepare` and `node build/verify-runtime.cjs .runtime`: verified all 37 compiled-JS anchors on `beignet@0.47.11` and encrypted SQLite creation, reopen, and wrong-key refusal.
+- Live encrypted regtest upgrade, downgrade, and cancelled deposit (`0.41.0` -> `0.47.11` -> `0.41.0` -> `0.47.11`):
+  - Created an encrypted Desktop wallet (`Chicory Café ☕`, `100,000` sats) on real `0.41.0`, opened a zero-conf channel, sent and received payments, and registered an open receive request.
+  - Upgraded the same encrypted vault in place to `0.47.11`: name, balance, channel, payments, and open receive request were preserved; the open request from `0.41.0` settled and a new payment succeeded.
+  - Downgraded back to `0.41.0` on the same schema-21 encrypted vault (with all transactions confirmed): the channel reestablished and paid cleanly.
+  - Reopened on `0.47.11` and cancelled a `59,253`-sat zero-conf splice-in deposit on a `98,000`-sat channel via a higher-fee conflicting spend: at 1 confirmation `WalletClient.snapshot()` reported `fundingHold.state = 'checking'` (`157,253` sats); at 6 confirmations `fundingHold.state = 'held'`, `exit = 'close'`, `balance.heldSats = 98000`, and `availableSats = 0`. The hold and balance persisted across a full manager restart. `quoteForceClose` and `executeForceClose` broadcast the earlier-funding commitment; after 146 blocks `97,637` sats swept back (`363` sats fee) and the hold cleared.
+
+Going back to Beignet 0.41.0: `0.41.0` opens a schema-21 encrypted vault cleanly once every deposit and address payment is confirmed, no channel has `fundingConflict`, and any held-channel force close has resolved. Do not downgrade while a zero-conf splice or held channel is unresolved.
+
 ### Local verification on December 7, 2026
 
 The Desktop manager and Beignet 0.41.0 passed all five cases with
@@ -82,7 +96,7 @@ writable. This is test infrastructure, separate from the app container.
 
 ## Prepare the host engine
 
-The production image installs Beignet 0.41.0 and applies the project-owned
+The production image installs Beignet 0.47.11 and applies the project-owned
 fresh-address, zero-reserve and startup patches during its engine stage. For local development, install
 the engine in a separate directory rather than patching a source checkout:
 

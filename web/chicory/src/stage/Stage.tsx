@@ -44,7 +44,7 @@ import {
   SIZES,
 } from '../scenes/phases/visual';
 import { BackupTile } from '../scenes/home/BackupTile';
-import { vesselVisual } from '../scenes/home/visual';
+import { holdVisual, vesselVisual } from '../scenes/home/visual';
 import { useAppActive } from '../scenes/home/useAppActive';
 import { colors, space } from '../theme';
 import { Canvas, useCanvasView } from './Canvas';
@@ -518,7 +518,8 @@ function usePrivacyCover(): boolean {
 /**
  * What a wallet read shows, as a key that changes only when something the
  * canvas draws from it would: the balance's figures, the vessel's look
- * (`vesselVisual`), the connection and the setup, and each payment's state.
+ * (`vesselVisual`), a channel on hold (`holdVisual`), the connection and the
+ * setup, and each payment's state.
  * It is built from what is drawn rather than from the records behind it,
  * which carry times of their own: the wallet's last channelize decision is
  * written again, with a new time, by every pass that decides nothing new,
@@ -532,6 +533,7 @@ export function shownBy(snapshot: WalletSnapshot): string {
     balance.availableSats,
     balance.pendingSats,
     vesselVisual(balance, lfbw, primary.connected),
+    holdVisual(snapshot),
     primary.connected,
     primary.setup,
     primary.setupError ?? null,

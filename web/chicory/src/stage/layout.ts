@@ -1,5 +1,5 @@
 import { palette } from '../design/palette';
-import { space, type as typography } from '../theme';
+import { MIN_TARGET, space, type as typography } from '../theme';
 import type { Scene, StageState } from './scene';
 
 /**
@@ -79,6 +79,23 @@ export const HOME = {
   rowBottom: space.lg,
 };
 
+// When Home's pane is shorter than `threshold` points, the hero and the
+// space around the figures contract so recent activity remains reachable.
+export const TIGHT_HOME = { threshold: 240, figureSize: 48, gap: 6, rowTop: 8, rowBottom: 8 } as const;
+
+/**
+ * The tile of a channel on hold, under the vessel for as long as it lasts
+ * (`HoldTile`): its pill, and the target around it, the least a control gets.
+ * In a short window the pill is `compact`, and its target reaches over the
+ * gaps above and below it.
+ */
+export const HOLD_TILE = { height: 36, target: MIN_TARGET, compact: 24 } as const;
+
+/** Whether `room` points are too few for Home at full size, with its `tile` when one is drawn. */
+export function tightHome(room: number, tile = false): boolean {
+  return room < TIGHT_HOME.threshold + (tile ? HOME.gap + HOLD_TILE.target : 0);
+}
+
 /** The most the hero's figures grow with the text size (REDESIGN.md 3.3). */
 export const HERO_MAX_SCALE = 1.2;
 
@@ -90,10 +107,11 @@ export const HERO_MAX_SCALE = 1.2;
  * smaller, and keeping it at least this tall keeps the vessel and the row
  * where they are whatever the balance's size.
  */
-export function heroBox(fontScale: number, ratio: number): number {
+export function heroBox(fontScale: number, ratio: number, tight = false): number {
   const scale = Math.min(fontScale, HERO_MAX_SCALE);
-  const line = typography.hero.lineHeight ?? 0;
-  return Math.ceil(line * scale * ratio - 1e-6) / ratio + 2 * HOME.heroPad;
+  const fullLine = typography.hero.lineHeight ?? 0;
+  const line = tight ? Math.round(fullLine * TIGHT_HOME.figureSize / (typography.hero.fontSize ?? 64)) : fullLine;
+  return Math.ceil(line * scale * ratio - 1e-6) / ratio + (tight ? 0 : 2 * HOME.heroPad);
 }
 
 /**
@@ -278,15 +296,21 @@ export function buildBeats(arrival: Arrival): BuildBeats {
  * The stops for a canvas `height` points tall whose top edge sits `top`
  * points below the system status bar's.
  *
- * Home leaves the balance at least 380 points and never less than half the
- * canvas. Compact leaves the status row and a little air. Gone is past the
+ * Home normally uses half the canvas or 380 points. Short windows reserve
+ * the grip, a section heading and a recent payment below the controls, and
+ * the shortest give some of that to the `tile` of a channel on hold.
+ * Compact leaves the status row and a little air. Gone is past the
  * bottom edge, far enough that the sheet's rounded corners are gone too.
  */
-export function stops(height: number, insets: { top: number }): Stops {
+export function stops(height: number, insets: { top: number }, tile = false): Stops {
+  const usualHome = Math.max(insets.top + 380, 0.5 * height);
+  const minimumHome = insets.top + STATUS_ROW + heroBox(1, 1, true) + HOME.vessel +
+    TIGHT_HOME.gap + TIGHT_HOME.rowTop + HOME.row + TIGHT_HOME.rowBottom +
+    (tile ? TIGHT_HOME.gap + HOLD_TILE.compact : 0);
   return {
     full: insets.top,
     compact: insets.top + 72,
-    home: Math.max(insets.top + 380, 0.5 * height),
+    home: Math.min(usualHome, Math.max(minimumHome, height - 128)),
     gone: height + 24,
   };
 }

@@ -44,7 +44,12 @@ export type Scene =
       key: number;
     }
   | { name: 'receive'; key: number }
-  | { name: 'settings'; key: number };
+  | {
+      name: 'settings';
+      /** The row it opens on, for a tile that leads to one. */
+      row?: 'channelRecovery';
+      key: number;
+    };
 
 /** What covers the scene without replacing it. */
 export type Overlay =

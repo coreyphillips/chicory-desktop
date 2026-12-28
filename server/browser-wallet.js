@@ -42,8 +42,9 @@ function atomicSave(file, value, { platform = process.platform } = {}) {
 
 /** Public request links and splice identities live beside their wallet data. */
 class BrowserWallet {
-  constructor({ record, file, call, query, save = atomicSave }) {
+  constructor({ record, file, call, query, cancelled = () => new Set(), save = atomicSave }) {
     this.record = record; this.file = file; this.call = call; this.query = query; this.save = save;
+    this.cancelled = cancelled;
     this.queue = Promise.resolve();
   }
   load() {
@@ -240,7 +241,18 @@ class BrowserWallet {
       if (!state.activity.length) return [];
       const channels = await this.call('GET', '/channels');
       const rows = clone(state.activity);
+      const cancelled = this.cancelled(channels);
       for (const row of rows) {
+        // Paid out of a channel on top of a deposit that was cancelled, it can
+        // no longer confirm either.
+        if (cancelled.has(row.txid)) {
+          Object.assign(row, { status: 'failed', title: 'Bitcoin payment cancelled', cancelled: true });
+          continue;
+        }
+        if (row.cancelled) {
+          delete row.cancelled;
+          Object.assign(row, { status: 'pending', title: 'Bitcoin payment pending' });
+        }
         if (row.status === 'failed') continue;
         const channel = channels.find(item => item.channelId === row.channelId);
         const candidate = row.txid ?? [channel?.pendingSpliceTxid, channel?.fundingTxid].find(txid => txid && txid !== row.previousFundingTxid);
@@ -278,6 +290,12 @@ function mountBrowserWalletApi(app, manager, { drainActivity } = {}) {
         if (replies[1]?.error) refuse('CHAIN_EVIDENCE_UNAVAILABLE', 'Bitcoin evidence could not be read.', 503);
         return replies[1]?.result;
       },
+      cancelled: (channels) => {
+        const held = manager.heldSplices?.(id);
+        if (!held) return new Set();
+        if (Array.isArray(channels) && manager.registry.get(id)) held.learn(channels);
+        return held.txids();
+      },
     }));
     return stores.get(id);
   };
@@ -288,9 +306,8 @@ function mountBrowserWalletApi(app, manager, { drainActivity } = {}) {
     ...await get(req.params.id).activity(),
   ]));
   const router = express.Router({ mergeParams: true });
-  // Beignet 0.36.1 documents outgoing amountSats as the rounded total debit,
-  // and 0.39.0 and 0.41.0 list payments with the same code (listPayments and
-  // toPaymentInfo are unchanged).
+  // Beignet 0.36.1, 0.39.0, 0.41.0 and 0.47.11 document outgoing amountSats
+  // as the rounded total debit (listPayments and toPaymentInfo are unchanged).
   // Name that wire meaning explicitly. A future engine must be verified
   // before opting into this projection; older recipient-amount APIs must not
   // have their fees subtracted a second time.
@@ -298,7 +315,7 @@ function mountBrowserWalletApi(app, manager, { drainActivity } = {}) {
     const record = manager.registry.get(req.params.id);
     if (!record) refuse('NOT_FOUND', 'Wallet not found.', 404);
     const rows = await manager._daemonCall(record, 'GET', '/payments');
-    if (manager.engineVersion !== '0.41.0') return rows;
+    if (manager.engineVersion !== '0.47.11') return rows;
     return rows.map(row => row.direction === 'OUTGOING' && row.status === 'COMPLETED' && !row.payAll
       ? { ...row, amountSemantics: 'total-debit-including-fee' } : row);
   }));

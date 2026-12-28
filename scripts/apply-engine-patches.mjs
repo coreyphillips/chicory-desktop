@@ -50,7 +50,7 @@ export const ORIGINAL_ZERO_RESERVE = `            zeroReserve: {
                 waiveClientReserve: opts.waiveClientReserve === true
             },`;
 export const WALLET_ZERO_RESERVE = `            // chicory-host-zero-reserve-v1: a wallet accepts its primary's reserve waiver.
-            zeroReserve: opts.waiveClientReserve === true || opts.jitReceive?.enabled === true
+            zeroReserve: opts.waiveClientReserve === true || opts.jitReceive?.enabled === true || opts.assetConversion === true
                 ? {
                     role: 'primary',
                     advertise: opts.waiveClientReserve === true,
@@ -63,7 +63,7 @@ export function patchEngine(directory) {
   const root = path.resolve(directory);
   if (fs.existsSync(path.join(root, '.git'))) throw new Error('Refusing to patch a source checkout. Install or copy the engine first.');
   const packageInfo = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  if (packageInfo.name !== 'beignet' || packageInfo.version !== '0.41.0') throw new Error('The host patch requires exactly Beignet 0.41.0.');
+  if (packageInfo.name !== 'beignet' || packageInfo.version !== '0.47.11') throw new Error('The host patch requires exactly Beignet 0.47.11.');
   const nodePath = path.join(root, 'dist/cli/beignet-node.js');
   const daemonPath = path.join(root, 'dist/cli/daemon.js');
   const node = fs.readFileSync(nodePath, 'utf8');

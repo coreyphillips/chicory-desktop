@@ -26,7 +26,7 @@ import { fract, useAwake, useLoop, wave } from '../motion/loops';
 import { curves, durations, springs } from '../motion/tokens';
 import { useMotionPrefs } from '../motion/useMotionPrefs';
 import { unreachableSats, vesselVisual } from '../scenes/home/visual';
-import type { VesselVisual } from '../scenes/home/visual';
+import type { HoldVisual, VesselVisual } from '../scenes/home/visual';
 import { Unplugged } from '../scenes/send/LoopingGlyphs';
 import { usePaneActive } from '../stage/panes/Pane';
 import { radius, space, type as typography } from '../theme';
@@ -44,10 +44,13 @@ import { Whisper } from './Whisper';
  * the channel floor, and the glyph on its right end names why the money
  * waits. Money in a channel that is not connected, more than a reserve
  * explains (`unreachableSats`), takes the left end as a honey hatch, with
- * the unplug on that end drifting while it lasts. When money moves into
- * the channel the solid part grows into the glass and a cream ripple runs
- * along the seam. A tap opens it wide enough to show both figures for
- * three seconds, which a screen reader already has in the label.
+ * the unplug on that end drifting while it lasts. Money in a channel on hold
+ * after a cancelled transfer, or being checked for one, comes after it as
+ * honey bars, upright and closer to solid than the hatch, and the tile under
+ * the vessel names it (`HoldTile`). When money moves into the channel the
+ * solid part grows into the glass and a cream ripple runs along the seam. A
+ * tap opens it wide enough to show both figures for three seconds, which a
+ * screen reader already has in the label.
  *
  * `stale` dims it with the hero. A hidden balance hides the split too, since
  * the proportion alone says something.
@@ -67,6 +70,10 @@ export interface VesselProps {
    * arriving is out of reach, once a reserve cannot explain it.
    */
   totalSats?: number;
+  /** What a channel on hold, or being checked, keeps of it (`onHoldSats`). */
+  heldSats?: number;
+  /** Which of the two it is, why, and what money on chain does meanwhile, in words. */
+  hold?: Pick<HoldVisual, 'state' | 'why' | 'waits'> | null;
   lfbw?: WalletRecord['lfbw'];
   /**
    * Whether the primary is connected. Only a disconnection says the money
@@ -100,9 +107,14 @@ export const WAIT_WORDS = copy.home.vesselWait;
 /**
  * What the vessel's look says, in words: each glyph and glass names its
  * wait, and plain glass is money on its way. Nothing while everything is
- * spendable.
+ * spendable. `stays` is said instead of any of them, where a channel on hold
+ * keeps the money on chain (`HoldVisual.waits`).
  */
-export function vesselWords(visual: VesselVisual): string | null {
+export function vesselWords(
+  visual: VesselVisual,
+  stays: string | null = null,
+): string | null {
+  if (stays) return stays;
   switch (visual.glyph) {
     case 'refresh':
       return WAIT_WORDS.failed;
@@ -120,8 +132,8 @@ export function vesselWords(visual: VesselVisual): string | null {
       return WAIT_WORDS.moving;
   }
   if (visual.fill === 'seeds') return WAIT_WORDS.belowFloor;
-  // A pill swollen only by money out of reach has no glass to name.
-  const glass = 1 - visual.solid - visual.unreachable;
+  // A pill swollen only by money out of reach or on hold has no glass to name.
+  const glass = 1 - visual.solid - visual.unreachable - visual.onHold;
   return visual.weight === 'swollen' && glass > 1e-9
     ? WAIT_WORDS.arriving
     : null;
@@ -154,6 +166,21 @@ export function glassFill(look: VesselVisual['fill'], test: boolean): string {
 const AWAY_TONES = {
   unplugged: { stroke: palette.honey, wash: alpha(palette.honey, 0.14) },
   held: { stroke: palette.dust, wash: alpha(palette.dust, 0.12) },
+};
+
+/** The bars of a channel on hold, fainter while it is only being checked. */
+const HOLD_TONES: Record<
+  HoldVisual['state'],
+  { stroke: string; wash: string }
+> = {
+  held: {
+    stroke: alpha(palette.honey, 0.85),
+    wash: alpha(palette.honey, 0.22),
+  },
+  checking: {
+    stroke: alpha(palette.honey, 0.45),
+    wash: alpha(palette.honey, 0.12),
+  },
 };
 
 /** The pill's height, from nothing in flight to opened by a tap. */
@@ -228,6 +255,18 @@ export function segmentPlaces(away: number, solid: number, width: number) {
     seam: (reach + spend) * width,
     glass: 1 - reach - spend,
   };
+}
+
+/**
+ * Where the part on hold sits in a pill `width` wide: `held` of it, after the
+ * `away` of it that is out of reach (`at`), and how far off to the left of that
+ * its clip hangs so that only its share shows (`shift`).
+ */
+export function holdPlace(away: number, held: number, width: number) {
+  'worklet';
+  const reach = Math.min(1, Math.max(0, away));
+  const share = Math.min(1 - reach, Math.max(0, held));
+  return { at: reach * width, shift: (share - 1) * width };
 }
 
 /** How high seed `k` of `count` has bobbed at clock `t`: 1pt, out of step. */
@@ -518,6 +557,44 @@ export function Stripes({ width, color }: { width: number; color: string }) {
   );
 }
 
+/** How far apart the bars of a channel on hold stand, and how wide they are. */
+export const BAR_GAP = 6;
+const BAR = 3;
+
+/** Upright bars, `gap` points apart, over a box `width` by `height`. */
+export function barsPath(width: number, height: number, gap: number): string {
+  const parts: string[] = [];
+  for (let x = gap / 2; x < width; x += gap) {
+    parts.push(`M${place(x)} ${-BAR}V${place(height + BAR)}`);
+  }
+  return parts.join('');
+}
+
+/**
+ * The money of a channel on hold or being checked: bars over a wash, drawn
+ * `width` wide and still while the clip around it moves.
+ */
+function HoldArt({
+  width,
+  state,
+}: {
+  width: number;
+  state: HoldVisual['state'];
+}) {
+  const tone = HOLD_TONES[state];
+  return (
+    <Svg width={width} height={ART_HEIGHT}>
+      <Rect width="100%" height="100%" fill={tone.wash} />
+      <Path
+        d={barsPath(width, ART_HEIGHT, BAR_GAP)}
+        fill="none"
+        stroke={tone.stroke}
+        strokeWidth={BAR}
+      />
+    </Svg>
+  );
+}
+
 /** Under Reduce Motion the glass holds a still 45 degree hatch instead. */
 function Hatch({ width }: { width: number }) {
   return (
@@ -589,6 +666,8 @@ export function Vessel({
   availableSats,
   pendingSats,
   totalSats,
+  heldSats = 0,
+  hold = null,
   lfbw,
   connected = true,
   unit,
@@ -600,7 +679,7 @@ export function Vessel({
   const { reduced } = useMotionPrefs();
   const awake = useAwake();
   const active = usePaneActive();
-  const balance = { availableSats, pendingSats, totalSats };
+  const balance = { availableSats, pendingSats, totalSats, heldSats };
   const visual = vesselVisual(balance, lfbw, connected);
   const away = unreachableSats(balance);
   // Everything in flight moving into the channel at once would take the
@@ -693,6 +772,14 @@ export function Vessel({
     if (reach.get() === unreachable) return;
     reach.set(reduced ? unreachable : withSpring(unreachable, springs.soft));
   }, [reach, unreachable, reduced]);
+  // The share a channel on hold keeps, beside it, which gives way to the
+  // spendable part as the hold is lifted.
+  const kept = split && !held ? visual.onHold : 0;
+  const barred = useSharedValue(kept);
+  useEffect(() => {
+    if (barred.get() === kept) return;
+    barred.set(reduced ? kept : withSpring(kept, springs.soft));
+  }, [barred, kept, reduced]);
   // The glass and the hairline trade places as money starts and stops
   // moving.
   const glass = split ? 1 : 0;
@@ -771,7 +858,10 @@ export function Vessel({
   const arrivingStyle = useAnimatedStyle(() => ({
     opacity: glassShown.get(),
     transform: [
-      { scaleX: segmentPlaces(reach.get(), share.get(), width).glass },
+      {
+        scaleX: segmentPlaces(reach.get() + barred.get(), share.get(), width)
+          .glass,
+      },
     ],
   }));
   const solidStyle = useAnimatedStyle(
@@ -779,7 +869,13 @@ export function Vessel({
       opacity: solidShown.get(),
       backgroundColor: mixHex(spendable, palette.steam, dim.get()),
       transform: [
-        { translateX: segmentPlaces(reach.get(), share.get(), width).solidAt },
+        {
+          translateX: segmentPlaces(
+            reach.get() + barred.get(),
+            share.get(),
+            width,
+          ).solidAt,
+        },
         { scaleX: share.get() },
       ],
     }),
@@ -807,13 +903,37 @@ export function Vessel({
     }),
     [width],
   );
+  // The part on hold is the same kind of clip, cut off on its left too, where
+  // what is out of reach ends. It steps back with the solid part as the pill
+  // opens, for the figures to read over it.
+  const holdFrame = useAnimatedStyle(
+    () => ({
+      opacity: solidShown.get(),
+      transform: [
+        { translateX: holdPlace(reach.get(), barred.get(), width).at },
+      ],
+    }),
+    [width],
+  );
+  const holdClip = useAnimatedStyle(
+    () => ({
+      transform: [
+        { translateX: holdPlace(reach.get(), barred.get(), width).shift },
+      ],
+    }),
+    [width],
+  );
+  const holdStill = useAnimatedStyle(() => {
+    const { at, shift } = holdPlace(reach.get(), barred.get(), width);
+    return { transform: [{ translateX: -at - shift }] };
+  }, [width]);
   const sheenStyle = useAnimatedStyle(
     () => ({
       transform: [
         {
           translateX: sheenX(
             fract(sheen.get()),
-            segmentPlaces(reach.get(), share.get(), width).seam,
+            segmentPlaces(reach.get() + barred.get(), share.get(), width).seam,
             width,
             reversed,
           ),
@@ -829,7 +949,7 @@ export function Vessel({
       transform: [
         {
           translateX:
-            segmentPlaces(reach.get(), share.get(), width).seam -
+            segmentPlaces(reach.get() + barred.get(), share.get(), width).seam -
             SHEEN_WIDTH / 4,
         },
         { scaleX: pose.scale },
@@ -869,16 +989,20 @@ export function Vessel({
   // the totals cannot say why (`VesselVisual['reach']`).
   const unplugged = visual.reach === 'unplugged' && !masked && !opened;
   // A hidden balance hides the wait with the split. The value names what
-  // is out of reach first, then why the rest waits.
-  const wait = masked ? null : vesselWords(visual);
+  // is on hold first, then what is out of reach, then why the rest waits.
+  const wait = masked ? null : vesselWords(visual, hold?.waits);
   const reachWords =
     masked || !away
       ? null
       : visual.reach === 'unplugged'
       ? copy.home.outOfReach
       : copy.home.heldBack;
-  const words = [reachWords, wait].filter(Boolean).join(' ') || null;
+  const words =
+    [masked ? null : hold?.why, reachWords, wait].filter(Boolean).join(' ') ||
+    null;
   const tone = visual.tone === 'bloom' ? spendable : TONES[visual.tone];
+  // Where the glass starts, for what is drawn still over it.
+  const seam = visual.unreachable + visual.onHold + visual.solid;
   const available = inlineAmount(availableSats, unit, symbol, FIGURE_SIZE);
   const arriving = inlineAmount(pendingSats, unit, symbol, FIGURE_SIZE);
   return (
@@ -887,7 +1011,14 @@ export function Vessel({
       accessibilityLabel={
         masked
           ? copy.home.balanceHidden
-          : copy.home.split(availableSats, pendingSats, away)
+          : copy.home.split(
+              availableSats,
+              pendingSats,
+              away,
+              heldSats,
+              hold?.state === 'checking',
+              !!hold?.waits,
+            )
       }
       accessibilityValue={words ? { text: words } : undefined}
       hitSlop={REACH}
@@ -910,22 +1041,20 @@ export function Vessel({
               </Reanimated.View>
             </Reanimated.View>
           ) : null}
+          {split && visual.onHold > 0 && width > 0 ? (
+            <Reanimated.View style={[styles.away, holdFrame]}>
+              <Reanimated.View style={[styles.away, holdClip]}>
+                <Reanimated.View style={[styles.away, holdStill]}>
+                  <HoldArt width={width} state={hold?.state ?? 'held'} />
+                </Reanimated.View>
+              </Reanimated.View>
+            </Reanimated.View>
+          ) : null}
           {split && reduced && visual.fill !== 'seeds' && width > 0 ? (
             <View
-              style={[
-                styles.glass,
-                {
-                  left: segmentWidths(visual.unreachable + visual.solid, width)
-                    .solid,
-                },
-              ]}
+              style={[styles.glass, { left: segmentWidths(seam, width).solid }]}
             >
-              <Hatch
-                width={
-                  segmentWidths(visual.unreachable + visual.solid, width)
-                    .arriving
-                }
-              />
+              <Hatch width={segmentWidths(seam, width).arriving} />
             </View>
           ) : null}
           {sheening && !reduced && width > 0 ? (
@@ -934,9 +1063,9 @@ export function Vessel({
             </Reanimated.View>
           ) : null}
           {seeds && !opened && width > 0
-            ? seedSpots(was.unreachable + was.solid).map((spot, k) => (
-                <Seed key={k} k={k} at={spot * width} bob={bob} />
-              ))
+            ? seedSpots(was.unreachable + was.onHold + was.solid).map(
+                (spot, k) => <Seed key={k} k={k} at={spot * width} bob={bob} />,
+              )
             : null}
           <Reanimated.View style={[styles.solid, solidStyle]} />
           {width > 0 ? (

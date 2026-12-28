@@ -206,6 +206,8 @@ test('unknown payment outcomes preserve the consumed review and payment lock', a
     if (path.endsWith('/liquidity')) return response({ sendableSats: 100_000 });
     if (path.endsWith('/peers')) return response([{ pubkey: record.lfbw.primaryPubkey, connected: true }]);
     if (path.endsWith('/payment/estimate')) return response({ estimatedFeeSats: 7 });
+    if (path.endsWith('/payments')) return response([]);
+    if (path.includes('/payment?')) return new Response(JSON.stringify({ ok: false, error: { code: 'NOT_FOUND', message: 'Not found' } }), { status: 404, headers: { 'Content-Type': 'application/json' } });
     if (path.endsWith('/invoice/pay-safe')) { payments++; throw new TypeError('Connection lost'); }
     throw new Error(`Unexpected path ${path}`);
   }, record.id);

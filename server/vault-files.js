@@ -26,7 +26,7 @@ function isDatabaseFile(file) {
   if (/\.(?:restored|hmac|mac)(?:[.-]|$)/i.test(name)) return false;
   return /\.(?:db|sqlite)(?:$|[.-])/i.test(name);
 }
-function isProcessFile(file) { return /(?:\.lock|daemon\.pid)(?:\.tmp)?$/.test(file); }
+function isProcessFile(file) { return /(?:\.lock|\.init-lock|daemon\.pid)(?:\.tmp)?$/.test(file); }
 function location(file) {
   if (!context || typeof file === 'number') return null;
   const value = file instanceof URL ? fileURLToPath(file) : Buffer.isBuffer(file) ? file.toString() : file;

@@ -31,7 +31,7 @@ import { rowBack } from './motion';
 import type { Launch } from './motion';
 import { useSafetySignal } from './signals';
 import { useAppActive } from './useAppActive';
-import { isTestNetwork } from './visual';
+import { holdVisual, isTestNetwork } from './visual';
 
 /**
  * Everything the home pane shows under the status row: the balance, its
@@ -39,13 +39,14 @@ import { isTestNetwork } from './visual';
  * its panes move what is in it.
  *
  * It also holds what Home's safety states owe beyond the screen (REDESIGN.md
- * rule 4): an old balance, a recovery phrase still to save and a test
- * network are each felt, spoken and logged as they begin, once however
- * often Home is drawn again or the app comes back while they last, and
- * spoken once focus has landed, together and in order of how much they
- * matter. A state that begins while the app is away, or as it leaves, is
- * felt once the app is in front again. A refresh that fails is spoken too,
- * politely, since the notice that once said so is now the mark's value.
+ * rule 4): a channel on hold or being checked, an old balance, a recovery
+ * phrase still to save and a test network are each felt, spoken and logged as
+ * they begin, once however often Home is drawn again or the app comes back
+ * while they last, and spoken once focus has landed, together and in order of
+ * how much they matter. A state that begins while the app is away, or as it
+ * leaves, is felt once the app is in front again. A refresh that fails is
+ * spoken too, politely, since the notice that once said so is now the mark's
+ * value.
  *
  * An old balance is spoken for by the scene in front: while Send or Receive
  * is open it is theirs to warn about, so Home stays quiet rather than warn
@@ -179,6 +180,21 @@ export function HomePane({
     wallet,
     front: active && !spending,
   });
+  const hold = holdVisual(snapshot);
+  useSafetySignal(
+    hold?.state === 'held',
+    hold?.why ?? '',
+    haptics.warning,
+    'channelHeld',
+    { wallet, front: active },
+  );
+  useSafetySignal(
+    hold?.state === 'checking',
+    hold?.why ?? '',
+    haptics.warning,
+    'channelChecked',
+    { wallet, front: active },
+  );
   useSafetySignal(
     !!backup?.pending,
     copy.health.backupPending,
@@ -238,6 +254,7 @@ export function HomePane({
         onSend={openSend}
         onReceive={actions.openReceive}
         onScan={openScan}
+        onHold={actions.openHold}
         onActivity={actions.openActivity}
         onDetail={actions.openDetail}
         onToggleUnit={toggleUnit}

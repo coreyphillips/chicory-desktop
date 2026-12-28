@@ -1,5 +1,6 @@
 import type {
   Activity,
+  FundingHold,
   ReceiveRequest,
   ReceiveRequestDetails,
   ReceiveStatus,
@@ -197,6 +198,8 @@ export interface Refused {
   code?: string;
   /** The amount was refused: it turns radish, and the way on waits for another. */
   amount?: boolean;
+  /** What a channel was at the time, on hold or being checked (`refusalLook`). */
+  hold?: FundingHold['state'];
 }
 
 /** The provider's cap on one receive, in the engine's words. */
@@ -231,18 +234,29 @@ export function receiveRefusal(
 /**
  * How Receive shows a refusal (REDESIGN.md 6, Engine errors). The primary
  * node away is a honey unplug, felt as a warning and never shaken: nothing
- * asked for was wrong, and it passes once the node is back. Anything
- * unmapped is a radish bang, felt as an error, and shakes the control that
- * asked.
+ * asked for was wrong, and it passes once the node is back. So is a request
+ * that nobody could pay while a channel is on hold or being checked (`hold`),
+ * with the glyph Home shows that with. Anything unmapped is a radish bang,
+ * felt as an error, and shakes the control that asked.
  */
 export interface RefusalLook {
   tone: 'honey' | 'radish';
-  glyph: 'unplug' | 'bang';
+  glyph: 'unplug' | 'onHold' | 'checking' | 'bang';
   haptic: 'warning' | 'error';
   shake: boolean;
 }
 
-export function refusalLook(code: string | undefined): RefusalLook {
+export function refusalLook(
+  code: string | undefined,
+  hold?: FundingHold['state'],
+): RefusalLook {
+  if (code === 'RECEIVE_UNAVAILABLE' && hold)
+    return {
+      tone: 'honey',
+      glyph: hold === 'checking' ? 'checking' : 'onHold',
+      haptic: 'warning',
+      shake: false,
+    };
   // Every primary away, or none able to take the receive, is the same
   // passing state as the one primary away.
   return code === 'PRIMARY_DOWN' || code === 'NO_PRIMARY_AVAILABLE'

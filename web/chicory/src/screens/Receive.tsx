@@ -4,6 +4,7 @@ import Clipboard from '@react-native-clipboard/clipboard';
 import Reanimated from 'react-native-reanimated';
 import { parseSats } from '@beignet/wallet-core';
 import type {
+  FundingHold,
   PrimaryStatus,
   ReceiveQuote,
   ReceiveRequest,
@@ -61,6 +62,7 @@ export function ReceiveScreen({
   walletId,
   primaryOfflineAvailable,
   primaries,
+  hold,
   disabled = false,
   opening = false,
   hidden = false,
@@ -86,6 +88,8 @@ export function ReceiveScreen({
    * the one that took it, and a saved offline request is quoted at its own.
    */
   primaries?: PrimaryStatus[];
+  /** Set while a channel is on hold after a cancelled transfer, or being checked for one. */
+  hold?: FundingHold['state'];
   /** Set when the wallet's balance is too old to quote against. */
   disabled?: boolean;
   /**
@@ -305,8 +309,10 @@ export function ReceiveScreen({
    * Receive's words where it knows the refusal (`receiveRefusal`); the log
    * keeps the engine's own. How it looks and feels follows what it was
    * (`refusalLook`): the primary node away is a honey unplug and a warning,
-   * and anything else a radish bang and an error, which shakes the control
-   * that asked unless the amount answers for it. A refused amount turns
+   * a request that a channel on hold keeps from being paid is that channel's
+   * glyph and a warning, and anything else a radish bang and an error, which
+   * shakes the control that asked unless the amount answers for it. A refused
+   * amount turns
    * radish and shakes itself, as Send's amount does past what it can send,
    * with the warning its readout plays as it goes over, so the refusal is
    * felt once; the way on waits, dimmed, for another amount.
@@ -315,12 +321,19 @@ export function ReceiveScreen({
     const raw = message(e);
     const code = codeOf(e);
     const { said, amount: refusedAmount } = receiveRefusal(raw, code);
-    const look = refusalLook(code);
+    // An offline receive has refusals of its own, which the moon answers for.
+    const during = offline ? undefined : hold;
+    const look = refusalLook(code, during);
     if (refusedAmount) {
       // The readout plays its own as it turns radish.
     } else if (look.haptic === 'warning') haptics.warning();
     else haptics.error();
-    const refused = { message: said, code, amount: refusedAmount };
+    const refused = {
+      message: said,
+      code,
+      amount: refusedAmount,
+      hold: during,
+    };
     setError(refused);
     if (shake && look.shake && !refusedAmount) setRefusals(count => count + 1);
     announce(said, { assertive: true });

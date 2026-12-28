@@ -325,7 +325,7 @@ export function Canvas({
     },
     [scene, stack, overlay, desktop],
   );
-  const { panes, blocking } = usePaneMotion(height, layout);
+  const { panes, blocking } = usePaneMotion(height, layout, !!snapshot.fundingHold);
 
   // The hand-over from the action circle that opens Send or Receive to the
   // scene's own control (REDESIGN.md 7, T1 and T2; `panes/Launch`): the
@@ -716,7 +716,7 @@ export function Canvas({
                         primaries={settingsLeaving ? nowhere : primaries}
                         scene="settings"
                       >
-                        <SettingsLayer {...region} />
+                        <SettingsLayer {...region} row={drawnSettings.row} />
                       </PrimaryFor>
                       </View>
                     </EdgeBack>

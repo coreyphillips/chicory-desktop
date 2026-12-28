@@ -140,6 +140,7 @@ export function SendScene({
               primaryConnected={anyPrimaryConnected(snapshot)}
               quoteRevision={snapshot.updatedAt}
               balance={snapshot.balance}
+              hold={snapshot.fundingHold}
               activity={snapshot.activity}
               onActivity={actions.openActivity}
               onRefresh={session.refresh}
