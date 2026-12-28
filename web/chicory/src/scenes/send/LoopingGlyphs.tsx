@@ -154,3 +154,86 @@ export const Unplugged = memo(function UnpluggedView({
   );
 });
 Unplugged.displayName = 'Unplugged';
+
+/** How far a bar or a dot fades as it blinks. */
+const BLINK = 0.65;
+
+/**
+ * Part `k` of `count` at `t`: together they blink once a cycle, and in turn
+ * each takes its own share of it. Whole at rest, either way.
+ */
+export function blinkAt(t: number, k: number, count: number, inTurn: boolean) {
+  'worklet';
+  const at = fract(t);
+  const own = inTurn ? Math.min(1, Math.max(0, at * count - k)) : at;
+  return 1 - BLINK * wave(own);
+}
+
+function Blinking({
+  d,
+  size,
+  color,
+  loop,
+  k,
+  count,
+  inTurn,
+}: {
+  d: string;
+  size: number;
+  color: string;
+  loop: SharedValue<number>;
+  k: number;
+  count: number;
+  inTurn: boolean;
+}) {
+  const style = useAnimatedStyle(
+    () => ({ opacity: blinkAt(loop.get(), k, count, inTurn) }),
+    [k, count, inTurn],
+  );
+  return (
+    <Reanimated.View style={[StyleSheet.absoluteFill, style]}>
+      <Svg {...svgProps(size, color)}>
+        <Path d={d} />
+      </Svg>
+    </Reanimated.View>
+  );
+}
+
+/**
+ * The vessel with what keeps it: two bars that blink together for a channel
+ * on hold, once every 1600ms, and three dots that take turns while a transfer
+ * is being checked. It lasts, so it rests with the ambient clock, whole.
+ */
+export const Barred = memo(function BarredView({
+  name,
+  size,
+  color,
+}: {
+  name: 'onHold' | 'checking';
+  size: number;
+  color: string;
+}) {
+  const inTurn = name === 'checking';
+  const blink = useLoop(inTurn ? durations.pulse : durations.halo, true, true);
+  const [pill, ...parts] = GLYPHS[name];
+  return (
+    <Frame size={size}>
+      <Svg {...svgProps(size, color)}>
+        <Path d={pill.d} />
+      </Svg>
+      {parts.map(({ id, d }, k) => (
+        <Blinking
+          key={id}
+          d={d}
+          size={size}
+          color={color}
+          loop={blink}
+          k={k}
+          count={parts.length}
+          inTurn={inTurn}
+        />
+      ))}
+    </Frame>
+  );
+});
+Barred.displayName = 'Barred';

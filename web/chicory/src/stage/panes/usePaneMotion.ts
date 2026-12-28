@@ -121,7 +121,7 @@ export function veilNeeded(
 /**
  * Drives the canvas's panes toward `layout`, the pose of the scene it shows
  * (REDESIGN.md 2.3), for a canvas `height` points tall from the top of the
- * window.
+ * window, whose Home draws the `tile` of a channel on hold or does not.
  *
  * A move is asked for from one of two places. A tap asks in its own tick,
  * through the stage store, before React has rendered the new scene: the
@@ -164,6 +164,7 @@ export function veilNeeded(
 export function usePaneMotion(
   height: number,
   layout: CanvasLayout,
+  tile: boolean,
 ): { panes: Panes; blocking: boolean } {
   const { reduced } = useMotionPrefs();
   const { active, blocking, begin } = useTransitionLock();
@@ -171,7 +172,7 @@ export function usePaneMotion(
   // The canvas draws edge to edge, under the system status bar, so every
   // stop measures from the top inset.
   const { top } = useSafeAreaInsets();
-  const at = useMemo(() => stops(height, { top }), [height, top]);
+  const at = useMemo(() => stops(height, { top }, tile), [height, top, tile]);
   const seam = useSharedValue(at[layout.seam]);
   const hero = useSharedValue(layout.hero);
   const bar = useSharedValue(layout.bar);
@@ -272,7 +273,8 @@ export function usePaneMotion(
   );
 
   // A new canvas size moves the stops out from under the seam, which follows
-  // at once: a rotation or a resized window is not a transition.
+  // at once: a rotation or a resized window is not a transition. Nor is the
+  // tile of a channel on hold, for which only the shortest windows make room.
   useLayoutEffect(() => {
     seam.set(at[aimed.current.seam]);
   }, [at, seam]);

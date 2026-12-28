@@ -354,6 +354,53 @@ export function WhisperAlert({
   );
 }
 
+/**
+ * A control that acts on a tap and whispers `words` on a hold, with a mouse
+ * or a finger alike: Pressable consumes the release of a long press, so asking
+ * what it says never acts. A screen reader hears `accessibilityLabel`, which
+ * may say more than the words, such as a figure drawn beside them.
+ */
+export function WhisperButton({
+  words,
+  accessibilityLabel,
+  accessibilityHint,
+  onPress,
+  style,
+  children,
+}: PropsWithChildren<{
+  words: string;
+  accessibilityLabel: string;
+  accessibilityHint?: string;
+  onPress?: () => void;
+  style?: StyleProp<ViewStyle>;
+}>) {
+  const whispers = useContext(WhisperContext);
+  const { source, active, reveal } = useWhisperSource(words, whispers, true);
+  return (
+    <Pressable
+      ref={source}
+      collapsable={false}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
+      style={style}
+      onPress={onPress}
+      onLongPress={
+        active && whispers
+          ? event =>
+              reveal(
+                event.nativeEvent?.pageX || 0,
+                event.nativeEvent?.pageY || 0,
+              )
+          : undefined
+      }
+      delayLongPress={DELAY_MS}
+    >
+      {children}
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
   root: { flex: 1 },
   pill: {

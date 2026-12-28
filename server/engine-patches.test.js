@@ -7,7 +7,7 @@ const os = require('node:os');
 const vm = require('node:vm');
 const { payments, networks } = require('bitcoinjs-lib');
 
-async function fixture(t, version = '0.41.0') {
+async function fixture(t, version = '0.47.11') {
   const patch = await import('../scripts/apply-engine-patches.mjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chicory-engine-patch-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -96,6 +96,7 @@ test('a desktop wallet accepts its primary reserve waiver and a primary keeps it
   assert.deepEqual({ ...policy({ waiveClientReserve: false, jitReceive: { enabled: false } }) }, { role: 'wallet', advertise: true, waiveClientReserve: false });
   assert.deepEqual({ ...policy({ waiveClientReserve: true }) }, { role: 'primary', advertise: true, waiveClientReserve: true });
   assert.deepEqual({ ...policy({ jitReceive: { enabled: true } }) }, { role: 'primary', advertise: false, waiveClientReserve: false });
+  assert.deepEqual({ ...policy({ assetConversion: true }) }, { role: 'primary', advertise: false, waiveClientReserve: false });
 });
 test('a fresh-address engine gains the new patches without modifying its fresh-address route', async t => {
   const { dir, patch, startup } = await fixture(t);

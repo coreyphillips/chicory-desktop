@@ -359,6 +359,11 @@ export function clientOf(over: Partial<WalletAdapter> = {}): WalletAdapter {
       channels: [],
     }),
     listWallets: async () => [wallet],
+    listAssets: async () => [],
+    canConvert: async () => ({ can: false, warnings: [], code: 'ASSETS_UNAVAILABLE', reason: 'Asset switching is unavailable.' }),
+    quoteConversion: async () => { throw new Error('Asset switching is unavailable.'); },
+    convert: async () => { throw new Error('Asset switching is unavailable.'); },
+    getConversion: async () => { throw new Error('Asset switching is unavailable.'); },
     createWallet: async () => ({ ...wallet, mnemonic: PHRASE }),
     snapshot: async () => fresh(),
     quoteMax: async () => ({

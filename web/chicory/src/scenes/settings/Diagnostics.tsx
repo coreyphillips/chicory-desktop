@@ -43,9 +43,9 @@ export const codeText = (code: string): string =>
 /**
  * What an entry the app logged is, by the semantic colours (REDESIGN.md
  * 3.1): a test network, slate; a safety state that needs attention rather
- * than a failure (rule 4: a held or uncertain payment, a reused address, an
- * expiry, a stale balance, a backup to save), honey; anything else failed,
- * radish.
+ * than a failure (rule 4: a held or uncertain payment, a channel on hold or
+ * being checked, a reused address, an expiry, a stale balance, a backup to
+ * save), honey; anything else failed, radish.
  */
 export type EntryTone = 'test' | 'attention' | 'failed';
 
@@ -57,6 +57,8 @@ export type EntryTone = 'test' | 'attention' | 'failed';
  */
 const ATTENTION_CODES = new Set([
   SAFETY_CODE.held,
+  SAFETY_CODE.channelHeld,
+  SAFETY_CODE.channelChecked,
   SAFETY_CODE.stale,
   SAFETY_CODE.expired,
   SAFETY_CODE.reused,

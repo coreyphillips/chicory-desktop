@@ -24,6 +24,7 @@ import { useScanRequest } from '../../stage/useScanReceiver';
 import { space, type } from '../../theme';
 import { SettingsHostContext } from './host';
 import type { SettingsHost } from './host';
+import type { HubRow } from './hubModel';
 import { useReveal } from './reveal';
 import {
   Note,
@@ -117,7 +118,11 @@ export function SettingsLayer({
   view,
   stale,
   backup,
-}: RegionProps) {
+  row,
+}: RegionProps & {
+  /** The row it opens on (`Scene`). */
+  row?: HubRow;
+}) {
   // Settings covers the whole canvas, under the system bars too, so it
   // starts below the status bar. Starting there, rather than padding down to
   // it, keeps the slot's keyboard offset measured from the top of the safe
@@ -196,6 +201,7 @@ export function SettingsLayer({
               connecting={session.connecting}
               refreshing={session.refreshing}
               stale={stale}
+              row={row}
             />
           </View>
         </SceneSlot>

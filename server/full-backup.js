@@ -35,6 +35,7 @@ const DATABASE_NAME = /^(?:[a-z0-9_-]{1,32}\.db|guardian\/[a-zA-Z0-9_-]{1,64}\.s
 const DATA_FILES = new Set(['channels.scb', 'beignet-config.json']);
 const HISTORY_FILES = new Set([
   'channel-events.jsonl',
+  'held-splices.jsonl',
   'direct-funding-fallbacks.jsonl',
   'browser-wallet.json',
   'drains.json',

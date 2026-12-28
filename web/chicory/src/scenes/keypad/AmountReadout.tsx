@@ -40,7 +40,7 @@ import {
 } from '../../theme';
 import { BANG, DrawnGlyph } from '../send/DrawnGlyph';
 import type { Stroke } from '../send/DrawnGlyph';
-import { WaitingClock } from '../send/LoopingGlyphs';
+import { Barred, WaitingClock } from '../send/LoopingGlyphs';
 import { AMOUNT_SIZES, amountLine, amountSize, easeFrom } from './fit';
 import { Keypad } from './Keypad';
 import { usePaneActive } from '../../stage/panes/Pane';
@@ -189,6 +189,8 @@ export function rowMove(room: number): LayoutAnimationFunction {
 const TONES: Record<AmountTone, string> = {
   plain: palette.cream,
   'over-spendable': palette.honey,
+  'on-hold': palette.honey,
+  'being-checked': palette.honey,
   'over-total': palette.radish,
   under: palette.dust,
 };
@@ -197,19 +199,23 @@ const TONES: Record<AmountTone, string> = {
 const SOFT: Record<AmountTone, string> = {
   plain: palette.mocha,
   'over-spendable': palette.honeySoft,
+  'on-hold': palette.honeySoft,
+  'being-checked': palette.honeySoft,
   'over-total': palette.radishSoft,
   under: palette.mocha,
 };
 
 /**
  * The micro-glyph each tone adds, so it reads without its colour
- * (REDESIGN.md 9): a clock while the rest is still arriving, a bang past all
- * there is, and a sprout under the least it can be, which is only not
- * enough yet.
+ * (REDESIGN.md 9): a clock while the rest is still arriving, the vessel barred
+ * or waiting while a channel on hold keeps it, a bang past all there is, and a
+ * sprout under the least it can be, which is only not enough yet.
  */
 const MARKS: Record<AmountTone, GlyphName | null> = {
   plain: null,
   'over-spendable': 'clock',
+  'on-hold': 'onHold',
+  'being-checked': 'checking',
   'over-total': 'bang',
   under: 'sprout',
 };
@@ -221,8 +227,9 @@ const DRAW: Stroke[] = [{ duration: durations.draw }];
 /**
  * A mark beside the amount. The lock is still, a small steam glyph. A limit
  * is a state glyph on its tone's disc: the clock ticks while the rest of
- * the money arrives; the bang draws in as the amount goes past all there
- * is; the sprout grows in while there is not enough yet.
+ * the money arrives; the barred vessel blinks while a channel keeps it; the
+ * bang draws in as the amount goes past all there is; the sprout grows in
+ * while there is not enough yet.
  */
 function Mark({
   name,
@@ -240,6 +247,8 @@ function Mark({
     <View style={[styles.pip, { backgroundColor: SOFT[tone] }]}>
       {name === 'clock' ? (
         <WaitingClock size={STATE_GLYPH} color={color} />
+      ) : name === 'onHold' || name === 'checking' ? (
+        <Barred name={name} size={STATE_GLYPH} color={color} />
       ) : (
         <DrawnGlyph
           name={name}

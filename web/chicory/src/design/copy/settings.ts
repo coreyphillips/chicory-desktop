@@ -1,4 +1,10 @@
+import type { FundingHold } from '@beignet/wallet-core';
 import { sats } from './shared';
+
+/** What was cancelled: a deposit, a payment, or a transfer when nothing tells which. */
+type Cancelled = FundingHold['cancelled']['kind'];
+
+const keep = 'The money stays on hold. Keep this wallet and its backup.';
 
 /**
  * Settings and the setup surfaces, which may keep short text on screen
@@ -103,6 +109,110 @@ export const settings = {
     notReconnected:
       'Primary node saved. Your wallet has not reconnected to it yet; existing channels remain available.',
     retried: 'Connection setup requested. Your wallet will update shortly.',
+  },
+
+  /**
+   * A channel on hold after a cancelled transfer, or being checked for one, at
+   * the head of Channel recovery: what waits, why, and what ends it. Only where
+   * the wallet can close the channel by itself is the money said to come back.
+   */
+  hold: {
+    /** The Channel recovery row's value. */
+    value: {
+      checking: 'Being checked',
+      close: 'Action needed',
+      none: 'On hold',
+    },
+    title: (several: boolean) =>
+      several ? 'Channels on hold' : 'Channel on hold',
+    checkingTitle: 'Channel being checked',
+    why: (kind: Cancelled, several: boolean) =>
+      `A ${kind} was cancelled before it confirmed, because its coins were spent elsewhere. ${
+        several
+          ? 'These channels had already taken it in, so the wallet put them on hold.'
+          : 'This channel had already taken it in, so the wallet put the whole channel on hold.'
+      }`,
+    checking: (kind: Cancelled, confirmations?: number) =>
+      `This channel takes no payments while a ${kind} is being checked. It will probably not confirm, because its coins were spent elsewhere. ${
+        confirmations === undefined
+          ? ''
+          : `The other transaction has ${confirmations} of 6 confirmations. `
+      }This is settled in about an hour. If the ${kind} is cancelled then, the channel goes on hold, and this page says what ends that.`,
+    amount: 'On hold',
+    checked: 'Being checked',
+    /** `beside` an amount that is on hold. */
+    cancelled: (kind: Cancelled, beside: boolean) =>
+      `Cancelled ${kind}${beside ? ', not in this amount' : ''}`,
+    unknown: 'Not known right now',
+    /** Only some of several channels can be closed. */
+    partly:
+      'This is in more than one channel, and a force close gets back only a part of it.',
+    /** The figure still counts what was cancelled; `amount` is how much, if known. */
+    includes: (kind: Cancelled, amount: string | null) =>
+      amount === null
+        ? `This amount still includes the cancelled ${kind}. The wallet has no record of how much that was.`
+        : `This amount still includes the cancelled ${kind} of ${amount}.`,
+    /** Names one of several channels. */
+    channel: (id: string) => `Channel ${id}`,
+    exit: (kind: Cancelled) =>
+      `Force close this channel to get the money in it back, less the network fees. Nothing has moved in it since the ${kind}, so the wallet can return to the state before it.`,
+    exitEmpty:
+      'None of your money is in this channel. Force close it to end the hold.',
+    /** The estimated fees are at least as much as what is in it. */
+    eaten:
+      'The network fees would take all of the money in this channel. A force close only ends the hold.',
+    fees: 'Estimated network fees',
+    /** The engine can add a transaction that speeds the close up. */
+    about: (amount: string) => `About ${amount}`,
+    feesReading: 'Working it out…',
+    time: 'Time',
+    /** `blocks` is the wait the peer set for this channel, when it is told. */
+    wait: (blocks: number | null, about: string) =>
+      blocks === null
+        ? 'About a day after the close confirms'
+        : `${blocks} blocks after the close confirms (${about})`,
+    /**
+     * What a close does, beside the control that starts it. `floor` is the
+     * least that moves into a channel, null when nothing comes back, and
+     * `stays` that another channel on hold keeps it from doing so.
+     */
+    after: (floor: string | null, stays: boolean) =>
+      floor === null
+        ? 'This cannot be undone.'
+        : `This cannot be undone. The money returns to this wallet by itself. ${
+            stays
+              ? 'It stays on chain while another channel is on hold.'
+              : `With ${floor} or more, Chicory moves it into a channel again.`
+          }`,
+    button: 'Hold to force close the channel',
+    buttonHint: 'This cannot be undone.',
+    starting: 'Starting the force close…',
+    started: (returns: boolean) =>
+      returns
+        ? 'Force close started. The money returns to this wallet about a day after the close confirms.'
+        : 'Force close started.',
+    refused:
+      'The wallet did not close this channel. Nothing has changed. The reason is in Diagnostics.',
+    uncertain:
+      'It is not known yet whether the force close started. Look here again in a moment before you try once more.',
+    /** Instead of either, once the channel has left the hold. */
+    over: 'This channel is not on hold any more.',
+    /** Why the wallet cannot close the channel by itself. */
+    blocked: {
+      'used-since': (kind: Cancelled) =>
+        `The wallet cannot close this channel safely: payments went through it after the ${kind}, and the state from before them is no longer valid. ${keep}`,
+      'not-kept': (kind: Cancelled) =>
+        `The wallet cannot close this channel by itself: the ${kind} was taken in by an older version, which did not keep what a close needs. Your primary node may be able to help: it can close the channel from its side, or export the missing signature for this wallet’s engine.`,
+      unproven: () =>
+        `The wallet cannot close this channel yet: your primary node has not confirmed that this is its last state. Check again once it is connected. ${keep}`,
+      'earlier-unconfirmed': () =>
+        'The wallet cannot close this channel yet: another transfer in it has to confirm first. Check again after that.',
+      other: () =>
+        `The wallet cannot close this channel safely right now. ${keep}`,
+    },
+    /** A payment that was under way when the hold began. */
+    waiting:
+      'A payment that was under way in this channel stays open until the hold ends.',
   },
 
   /**

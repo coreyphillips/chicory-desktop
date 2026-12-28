@@ -22,6 +22,10 @@ const LIFECYCLE_EVENTS = new Set([
 	'channel:force-closing',
 	'channel:closed',
 	'channel:resolved',
+	// A deposit the channel had taken in at zero confirmations can no longer
+	// confirm, which holds the channel, or confirmed after all (beignet #2248).
+	'splice:funding-conflicted',
+	'splice:funding-conflict-cleared',
 	// FFOR offline receive (beignet #729): the epoch's committed state
 	// changes and a peer contradicting an ACTIVE epoch at reconnect. An
 	// epoch's start, activation, settlements while the wallet was away and
@@ -62,6 +66,8 @@ class ChannelEventLog {
 		if (data.initiator) entry.initiator = data.initiator;
 		if (name === 'ffor:state' && data.state) entry.state = String(data.state);
 		if (data.fundingTxid) entry.fundingTxid = String(data.fundingTxid);
+		if (data.spliceTxid) entry.spliceTxid = String(data.spliceTxid);
+		if (data.conflictTxid) entry.conflictTxid = String(data.conflictTxid);
 		if (isError) {
 			entry.code = data.code || 'ERROR';
 			entry.message = data.message || 'Unknown error';

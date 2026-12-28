@@ -44,16 +44,6 @@ const methods = `    checkOpeningInputs(actual, expected) {
 const build = '    async buildFundingTransaction(address, amountSats, satsPerByte, max = false) {';
 const locked = '    async buildFundingTransactionLocked(address, amountSats, satsPerByte, max = false) {';
 const select = "return this.gatherWalletInputs('max-funded v2 open', () => total);";
-const olderRelease = `        return this.runSelection(async () => {
-            this.adoptStalePledges();
-            for (const { txid, vout } of outpoints) {`;
-const olderEnd = `                this.pledged.set(key, 0);
-                this.renewedPledges.delete(key);
-            }
-        });`;
-const olderPledge = `        for (const utxo of selected) {
-            await this.pledgeOrThrow(utxo.tx_hash, utxo.tx_pos);
-        }`;
 
 export const fundingEdits = [
   ['node/lightning-node.js', [
@@ -83,15 +73,6 @@ export const fundingEdits = [
             return { inputs, changeScript };
         }
 ` + beforeV2],
-    [olderRelease, `        return this.runSelection(async () => {
-            this.adoptStalePledges();
-            return this.releaseInputPledgesLocked(outpoints);
-        });
-    }
-    async releaseInputPledgesLocked(outpoints) {
-            for (const { txid, vout } of outpoints) {`],
-    [olderEnd, olderEnd.slice(0, olderEnd.lastIndexOf('\n')) + '\n        // Release completes under the selection lock.'],
-    [olderPledge, '        await this.pledgeOpeningInputs(selected.map(u => ({ txid: u.tx_hash, vout: u.tx_pos })));'],
   ]],
 ];
 

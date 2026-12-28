@@ -51,6 +51,8 @@ export const GLYPH_LENGTHS: Record<GlyphName, number[]> = {
   linkPlus: [23.73, 23.73, 10],
   gauge: [30.82, 4.96],
   rewind: [53.63],
+  onHold: [47.42, 3, 3],
+  checking: [47.42, 0.01, 0.01, 0.01],
   inflow: [44.74],
   fund: [67.34],
   cameraOff: [78.92],

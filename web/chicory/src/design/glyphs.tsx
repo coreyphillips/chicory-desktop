@@ -27,6 +27,11 @@ const REFRESH: GlyphPart = {
   d: 'M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5',
 };
 const LOCK_BODY: GlyphPart = { id: 'body', d: 'M6 11h12v9H6z' };
+/** The vessel itself, for what keeps a part of it from being used. */
+const PILL: GlyphPart = {
+  id: 'pill',
+  d: 'M8 7h8a5 5 0 0 1 0 10H8a5 5 0 0 1 0-10z',
+};
 const CHAIN: GlyphPart[] = [
   { id: 'upper', d: 'M10 14a4 4 0 0 0 6 .5l2-2a4 4 0 0 0-5.7-5.7l-1 1' },
   { id: 'lower', d: 'M14 10a4 4 0 0 0-6-.5l-2 2a4 4 0 0 0 5.7 5.7l1-1' },
@@ -203,6 +208,19 @@ export const GLYPHS = {
     { id: 'needle', d: 'M12 13l3.5-3.5M12 13v.01' },
   ],
   rewind: [{ id: 'rewind', d: 'M4 12a8 8 0 1 0 2.6-5.9M4 4v5h5' }],
+  // A channel on hold after a cancelled transfer: the vessel, barred.
+  onHold: [
+    PILL,
+    { id: 'first', d: 'M10 10.5v3' },
+    { id: 'second', d: 'M14 10.5v3' },
+  ],
+  // One still being checked: the vessel, and three dots that wait.
+  checking: [
+    PILL,
+    { id: 'first', d: 'M8.5 12h.01' },
+    { id: 'second', d: 'M12 12h.01' },
+    { id: 'third', d: 'M15.5 12h.01' },
+  ],
   inflow: [
     {
       id: 'inflow',

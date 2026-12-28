@@ -9,6 +9,7 @@ const { WalletManager } = require('./wallet-manager');
 const { createAccessGuard } = require('./access-control');
 const { releaseUpstreamOnClose } = require('./proxy-release');
 const { mountBrowserWalletApi, atomicSave } = require('./browser-wallet');
+const { mountHeldSplices } = require('./held-splices');
 const { createDesktopDrains } = require('./desktop-drain');
 const { createDesktopAccessGuard } = require('./desktop-access');
 const { createUpdateHold } = require('./update-hold');
@@ -76,6 +77,7 @@ async function startManager({
 	// Public request metadata and durable browser payment identities live on
 	// the host because the stock daemon does not implement the portable routes.
 	drains.useWallets(mountBrowserWalletApi(app, manager, { drainActivity: (id) => drains.activity(id) }));
+	mountHeldSplices(app, manager);
 
 	// --- Reverse proxy to the per-wallet beignet daemons. Mounted BEFORE the
 	// JSON body parser so request bodies (e.g. POST /send) stream through intact.

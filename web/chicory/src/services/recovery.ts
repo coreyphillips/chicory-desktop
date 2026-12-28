@@ -57,6 +57,15 @@ export interface SelfCloseQuote {
   payoutSats: number;
 }
 
+/** What a force close costs and how long its money waits, as far as that is known. */
+export interface ForceCloseQuote {
+  channelId: string;
+  /** An estimate: the engine quotes none. Null when it cannot be made. */
+  feeSats: number | null;
+  /** The blocks the peer lets this wallet's own output wait. Null when not told. */
+  delayBlocks: number | null;
+}
+
 export interface ResolvedGuardian {
   guardianId: string;
   url: string;
@@ -105,6 +114,9 @@ export interface ChannelRecoveryAdapter {
   getGuardianCandidates?(): Promise<GuardianCandidate[]>;
   quoteSelfClose(channelId: string): Promise<SelfCloseQuote>;
   executeSelfClose(channelId: string, address?: string): Promise<{ txid?: string }>;
+  /** For a channel on hold after a cancelled transfer that the wallet can close by itself. */
+  quoteForceClose(channelId: string): Promise<ForceCloseQuote>;
+  executeForceClose(channelId: string): Promise<{ txid?: string }>;
   getStaticChannelBackup?(): Promise<{ encoded: string }>;
   restoreStaticChannelBackup?(encoded: string): Promise<{ recovering?: string[] }>;
 }

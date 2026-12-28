@@ -1,4 +1,8 @@
-import type { WalletRecord, WalletSnapshot } from '@beignet/wallet-core';
+import type {
+  FundingHold,
+  WalletRecord,
+  WalletSnapshot,
+} from '@beignet/wallet-core';
 import { copy } from '../../design/copy';
 import type { GlyphName } from '../../design/glyphs';
 import type { HeldTint } from '../../stage/StageContext';
@@ -12,7 +16,7 @@ import type { HeldTint } from '../../stage/StageContext';
 export interface VesselVisual {
   /**
    * A 2pt hairline when everything is spendable, 8pt with money in flight or
-   * out of reach.
+   * out of reach or on hold.
    */
   weight: 'hairline' | 'swollen';
   /** The spendable share of the pill, drawn solid bloom, from 0 to 1. */
@@ -34,6 +38,11 @@ export interface VesselVisual {
    */
   reach: 'unplugged' | 'held' | null;
   /**
+   * The share that a channel on hold keeps from being used (`onHoldSats`),
+   * drawn as honey bars beside what is out of reach. 0 without a hold.
+   */
+  onHold: number;
+  /**
    * The arriving share: bloom glass, dust seeds below the channel floor,
    * honey or radish glass when it is held up, or a sage wash once a splice
    * has been put back.
@@ -52,7 +61,7 @@ type Balance = Pick<
   WalletSnapshot['balance'],
   'availableSats' | 'pendingSats'
 > &
-  Partial<Pick<WalletSnapshot['balance'], 'totalSats'>>;
+  Partial<Pick<WalletSnapshot['balance'], 'totalSats' | 'heldSats'>>;
 type Lfbw = WalletRecord['lfbw'];
 
 /**
@@ -83,16 +92,90 @@ export const RESERVE_FLOOR_SATS = 1_000;
  * never counted: only a gap more than RESERVE_SHARE of the total plus
  * RESERVE_FLOOR_SATS, which a reserve cannot explain, as when the peer of
  * a channel holding the money is away. 0 without a total.
+ *
+ * Money on hold (`heldSats`) has a reason of its own and is left out, with
+ * its whole channel, so the reserve is weighed against the rest.
  */
 export function unreachableSats(balance: Balance): number {
-  const { totalSats } = balance;
-  if (totalSats === undefined) return 0;
+  if (balance.totalSats === undefined) return 0;
+  const totalSats = balance.totalSats - Math.max(0, balance.heldSats ?? 0);
   const gap =
     totalSats -
     Math.max(0, balance.availableSats) -
     Math.max(0, balance.pendingSats);
   const reserve = RESERVE_SHARE * totalSats + RESERVE_FLOOR_SATS;
   return gap > reserve ? gap : 0;
+}
+
+/**
+ * The money in a channel that takes no payments because of a transfer it had
+ * already taken in, in sats: on hold once that transfer can no longer confirm,
+ * which the balance itself says, and while it is still being checked, the
+ * channel's part of the total that cannot be sent.
+ */
+export function onHoldSats({
+  balance,
+  fundingHold,
+}: Pick<WalletSnapshot, 'balance' | 'fundingHold'>): number {
+  if (fundingHold?.state !== 'checking')
+    return Math.max(0, balance.heldSats ?? 0);
+  const rest = balance.totalSats - balance.availableSats - balance.pendingSats;
+  return Math.max(0, Math.min(fundingHold.sats ?? 0, rest));
+}
+
+/**
+ * A channel on hold after a cancelled transfer, or being checked for one, as
+ * the tile under the vessel shows it (REDESIGN.md 6, Wallet health): its glyph
+ * and figure are all that is drawn. `words` are whispered, `label` is heard,
+ * `hidden` stands in for it while amounts are masked, and `why` says it whole
+ * where there is room: the vessel's value, the announcement and the log.
+ * `waits` is what the vessel says of money on chain that stays there for it.
+ */
+export interface HoldVisual {
+  state: FundingHold['state'];
+  glyph: Extract<GlyphName, 'onHold' | 'checking'>;
+  sats: number;
+  words: string;
+  label: string;
+  hidden: string;
+  why: string;
+  waits: string | null;
+}
+
+export function holdVisual(
+  snapshot: Pick<WalletSnapshot, 'balance' | 'fundingHold'>,
+): HoldVisual | null {
+  const hold = snapshot.fundingHold;
+  if (!hold) return null;
+  const say = copy.home.hold;
+  const { kind } = hold.cancelled;
+  const sats = onHoldSats(snapshot);
+  const checking = hold.state === 'checking';
+  const held = hold.channels.filter(channel => channel.state === 'held');
+  const at = checking
+    ? 'checking'
+    : hold.exit !== 'close'
+    ? 'none'
+    : hold.sats === 0
+    ? 'empty'
+    : held.some(channel => channel.exit !== 'close')
+    ? 'part'
+    : 'close';
+  const words = say.words[at](kind, held.length > 1);
+  const beside = (figure: string) => (sats > 0 ? `${figure}. ${words}` : words);
+  return {
+    state: hold.state,
+    glyph: checking ? 'checking' : 'onHold',
+    sats,
+    words,
+    label: beside(copy.amount.spoken(sats)),
+    hidden: beside(copy.amount.hidden),
+    why: say.why[at](kind, held.length > 1),
+    waits:
+      hold.staysOnChain && snapshot.balance.pendingSats > 0
+        ? say.waits(checking)
+        : null,
+  };
 }
 
 /** Waits that clear by themselves once a transaction confirms. */
@@ -125,8 +208,9 @@ export const CHANNEL_FLOOR_SATS = 25_000;
  * confirmation.
  *
  * Money out of reach (`unreachableSats`) swells the pill too, and takes its
- * share of it beside the spendable part and the glass. What the glass looks
- * like still answers only for the money in flight.
+ * share of it beside the spendable part and the glass, and so does money on
+ * hold (`onHoldSats`, as `balance.heldSats`). What the glass looks like still
+ * answers only for the money in flight.
  */
 export function vesselVisual(
   balance: Balance,
@@ -136,13 +220,15 @@ export function vesselVisual(
   const available = Math.max(0, balance.availableSats);
   const pending = Math.max(0, balance.pendingSats);
   const away = unreachableSats(balance);
+  const onHold = Math.max(0, balance.heldSats ?? 0);
   const inFlight = pending > 0;
-  const whole = available + away + pending;
+  const whole = available + away + onHold + pending;
   const plain: VesselVisual = {
-    weight: inFlight || away > 0 ? 'swollen' : 'hairline',
+    weight: inFlight || away > 0 || onHold > 0 ? 'swollen' : 'hairline',
     solid: whole > 0 ? available / whole : 1,
     unreachable: whole > 0 ? away / whole : 0,
     reach: away > 0 ? (connected ? 'held' : 'unplugged') : null,
+    onHold: whole > 0 ? onHold / whole : 0,
     fill: 'glass',
     sheen: inFlight ? 'sweep' : 'none',
     glyph: null,
@@ -441,13 +527,13 @@ export interface BackdropVisual {
 }
 
 /**
- * Honey while something needs attention: a backup to save or a payment
- * whose outcome is unknown. Night while an offline request is open and
- * still unexpired as of the snapshot, the one sign of offline receive the
- * wallet itself records. `held` is the tint a scene holds through the
- * stage's tint channel, such as night while Receive has offline chosen, or
- * honey while Send shows an outcome the wallet has not read yet. Honey is a
- * safety state, so it wins over night whoever holds either.
+ * Honey while something needs attention: a backup to save, a payment whose
+ * outcome is unknown, or a channel on hold or being checked. Night while an
+ * offline request is open and still unexpired as of the snapshot, the one sign
+ * of offline receive the wallet itself records. `held` is the tint a scene
+ * holds through the stage's tint channel, such as night while Receive has
+ * offline chosen, or honey while Send shows an outcome the wallet has not read
+ * yet. Honey is a safety state, so it wins over night whoever holds either.
  */
 export function backdropVisual({
   snapshot,
@@ -455,7 +541,8 @@ export function backdropVisual({
   backupPending,
   held = null,
 }: {
-  snapshot: Pick<Snapshot, 'wallet' | 'activity'> & { updatedAt: number };
+  snapshot: Pick<Snapshot, 'wallet' | 'activity'> &
+    Pick<WalletSnapshot, 'fundingHold'> & { updatedAt: number };
   stale: boolean;
   backupPending: boolean;
   held?: HeldTint | null;
@@ -472,7 +559,7 @@ export function backdropVisual({
     glow: isTestNetwork(snapshot.wallet.network) ? 'slate' : 'bloom',
     dim: stale,
     tint:
-      backupPending || uncertain || held === 'honey'
+      backupPending || uncertain || snapshot.fundingHold || held === 'honey'
         ? 'honey'
         : offline || held === 'night'
         ? 'night'

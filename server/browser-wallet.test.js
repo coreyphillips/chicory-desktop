@@ -162,7 +162,7 @@ test('only the verified engine version names completed outgoing debit semantics 
   const pending = { ...outgoing, status: 'PENDING' };
   const manager = {
     registry: { get: id => id === 'wallet-one' ? f.options.record : null },
-    paths: () => ({ base: path.dirname(f.file) }), engineVersion: '0.41.0',
+    paths: () => ({ base: path.dirname(f.file) }), engineVersion: '0.47.11',
     _daemonCall: async () => [outgoing, incoming, pending],
   };
   const app = express(); mountBrowserWalletApi(app, manager);
@@ -197,4 +197,28 @@ test('an offline request keeps its offline flag, confirmed in the engine\'s offl
   await ordinary.store.allocate({});
   assert.equal((await ordinary.store.register(request())).offlineReceive, undefined);
   assert.equal(ordinary.calls.some(([, route]) => route === '/receive/status'), false);
+});
+
+test('a cancelled splice-out marks activity failed and restores pending if the conflict clears', async t => {
+  const txid = 'd'.repeat(64);
+  const cancelled = new Set();
+  const f = fixture(t, { cancelled: () => cancelled });
+  const original = f.store.call;
+  f.store.call = async (method, route, payload) => {
+    if (route === '/channel/splice-out') return { ok: true, spliceTxid: txid };
+    if (route === '/channels') return [{ channelId, fundingTxid: previous, pendingSpliceTxid: txid }];
+    return original(method, route, payload);
+  };
+  await f.store.submitSplice(body());
+  cancelled.add(txid);
+  const [failed] = await f.store.activity();
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.title, 'Bitcoin payment cancelled');
+  assert.equal(failed.cancelled, true);
+
+  cancelled.clear();
+  const [restored] = await f.store.activity();
+  assert.equal(restored.status, 'pending');
+  assert.equal(restored.title, 'Bitcoin payment pending');
+  assert.equal(restored.cancelled, undefined);
 });
