@@ -67,6 +67,8 @@ export const receive = {
   anyAmount: 'Any amount',
   yours: (amount: string) => `Your request, ${amount}`,
   unified: 'This request accepts Lightning and Bitcoin.',
+  withFunding:
+    'This request accepts Lightning, Bitcoin and direct channel funding.',
   lightningOnly: 'This request accepts Lightning only.',
   offlineRequest:
     'You can close your wallet. Payments will appear when you reopen it.',

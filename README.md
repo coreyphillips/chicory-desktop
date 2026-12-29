@@ -9,6 +9,10 @@ The Beignet wallet runs on this computer.
 
 ## A desktop workspace
 
+- A third symbol under a receive QR means Beignet can fund the Lightning
+  channel directly. Share the full Bitcoin URI with its `bgnq` field, keep
+  the receiving wallet online and choose **Pay as direct funding** in
+  Beignet. An Iroh primary works without a Tor fallback.
 - A persistent navigation rail, network status and Activity column. The rail
   becomes compact in narrower windows, while payment forms keep readable widths.
 - Native window controls and menus, remembered window placement, standard text
@@ -36,7 +40,7 @@ npm start
 ```
 
 `runtime:prepare` downloads an official Node release, checks its pinned SHA256,
-installs the pinned Beignet 0.47.11 engine from a lockfile, applies the reviewed
+installs the pinned Beignet 0.47.12 engine from a lockfile, applies the reviewed
 fresh-address, zero-reserve and encrypted-storage patches, builds the pinned encrypted SQLite
 driver, and verifies real encrypted database files. It also downloads and verifies
 the pinned official Tor Expert Bundle. Building the driver requires a C++ toolchain
