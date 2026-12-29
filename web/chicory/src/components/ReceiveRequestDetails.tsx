@@ -18,7 +18,11 @@ import { CopyChip } from '../glyphs/CopyChip';
 import { QrBloom } from '../glyphs/QrBloom';
 import { riseIn, sceneOut } from '../motion/presets';
 import { ErrorPip, GlyphButton } from '../scenes/receive/controls';
-import { detailFace, requestRails } from '../scenes/receive/model';
+import {
+  detailFace,
+  requestRailLabel,
+  requestRails,
+} from '../scenes/receive/model';
 import { TestNetwork, bloomFor } from '../scenes/receive/tone';
 import { useNow } from '../services/clock';
 import { recordDiagnostic } from '../services/diagnosticLog';
@@ -90,13 +94,12 @@ export function ReceiveRequestDetails({
   const face = detailFace(item, request, now);
   const { shareable } = face;
   const reused = request.bitcoinTracking === 'ambiguous';
+  const rails = requestRails({ ...request, legacy });
   const how = legacy
     ? copy.receive.legacy
     : reused
     ? copy.receive.reusedAddress
-    : requestRails(request).length > 1
-    ? copy.receive.unified
-    : copy.receive.lightningOnly;
+    : requestRailLabel(rails);
 
   /**
    * A link or a share that failed: the bang beside the controls, an error
@@ -188,7 +191,7 @@ export function ReceiveRequestDetails({
           accessibilityLabel={how}
           style={styles.line}
         >
-          {requestRails({ ...request, legacy }).map((rail, i) => (
+          {rails.map((rail, i) => (
             <View key={rail} style={i ? undefined : styles.lead}>
               <Glyph name={rail} size={20} color={palette.steam} />
             </View>

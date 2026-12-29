@@ -90,9 +90,9 @@ export function feeGlyph({
   return 'bolt';
 }
 
-/** How a request can be paid: over Lightning, and on chain unless not. */
+/** Only show direct funding when the shared URI carries the offer. */
 export function requestRails(
-  request: Pick<ReceiveRequestDetails, 'address' | 'bitcoinTracking'> & {
+  request: Pick<ReceiveRequestDetails, 'address' | 'bitcoinTracking' | 'uri'> & {
     legacy?: boolean;
   },
 ): GlyphName[] {
@@ -100,7 +100,17 @@ export function requestRails(
     !request.legacy &&
     !!request.address &&
     request.bitcoinTracking !== 'lightning-only';
-  return chain ? ['bolt', 'chain'] : ['bolt'];
+  if (!chain) return ['bolt'];
+  return /[?&]bgnq=[A-Za-z0-9_-]+(?:&|$)/i.test(request.uri)
+    ? ['bolt', 'chain', 'fund']
+    : ['bolt', 'chain'];
+}
+
+export function requestRailLabel(rails: GlyphName[]): string {
+  if (rails.includes('fund')) return copy.receive.withFunding;
+  return rails.includes('chain')
+    ? copy.receive.unified
+    : copy.receive.lightningOnly;
 }
 
 /** When a request made at `createdAt` starts to count as running out. */

@@ -1,5 +1,6 @@
 {
   "chicory": {
+    "irohDirectFunding": "43916d7e15b5cc29218591bd55133cc7272c809a",
     "repository": "https://github.com/coreyphillips/chicory",
     "commit": "d8c0f26e2e3bbfa126135262db84c37dca660047",
     "destination": "web/chicory",
@@ -31,10 +32,10 @@
   },
   "wallet-core": {
     "repository": "https://github.com/coreyphillips/beignet-wallet-core",
-    "commit": "169406b2a2a98afcd7215a6cf81678972f2bd5c9",
+    "commit": "a896f8cdc43d3169f4f95ca2a09ed3c00b60e94c",
     "destination": "package.json dependency"
   },
-  "engineVersion": "0.47.11",
+  "engineVersion": "0.47.12",
   "beignet-portable-engine": {
     "repository": "https://github.com/coreyphillips/beignet-portable-engine",
     "startup": "cf24cd9867cdf563995645f98098ecb1c5bf2d9c",

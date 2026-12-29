@@ -42,7 +42,12 @@ import { ListeningPing } from './ListeningPing';
 import { Rock } from './loops';
 import type { Refused, RequestFace } from './model';
 import { useBloom, useTestNetwork } from './tone';
-import { lateAt, remainderSats, requestRails } from './model';
+import {
+  lateAt,
+  remainderSats,
+  requestRailLabel,
+  requestRails,
+} from './model';
 
 /**
  * The glyph of the way to the payment list from a receipt, the one Send's
@@ -390,7 +395,7 @@ function About({
   const { bloom } = useBloom();
   const rails = requestRails(request);
   const how = [
-    rails.length > 1 ? copy.receive.unified : copy.receive.lightningOnly,
+    requestRailLabel(rails),
     request.offlineReceive && !face.expired ? copy.receive.offlineRequest : '',
   ]
     .filter(Boolean)
