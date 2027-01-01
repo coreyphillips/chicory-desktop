@@ -32,7 +32,7 @@
   },
   "devDependencies": {
     "@babel/core": "^7.28.5",
-    "@beignet/wallet-core": "github:coreyphillips/beignet-wallet-core#a896f8cdc43d3169f4f95ca2a09ed3c00b60e94c",
+    "@beignet/wallet-core": "github:coreyphillips/beignet-wallet-core#ebf3ffc5f3172c0f5974163d536fa0491a3bc26f",
     "@nuintun/qrcode": "5.1.0",
     "@playwright/test": "1.64.1",
     "@types/qrcode": "^1.5.6",

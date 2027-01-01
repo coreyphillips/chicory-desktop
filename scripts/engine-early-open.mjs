@@ -5,17 +5,17 @@ import fs from 'node:fs';
 const construct = '        this._nodeConstructMs = Date.now() - constructStarted;';
 const shutdown = '    async destroy() {';
 const graceful = '    async gracefulShutdown(timeoutMs = 30000) {';
-const closing = `    getPendingCloseBalanceSats() {
+const closing = `    getPendingCloseBalanceSats(channels = this.node.listChannels()) {
         const recovering = new Set([
             types_7.ChannelState.FORCE_CLOSED,
             types_7.ChannelState.SHUTTING_DOWN,
             types_7.ChannelState.NEGOTIATING_CLOSING
         ]);
         let totalMsat = 0n;
-        for (const ch of this.node.listChannels()) {`;
-const errored = `    getErroredBalanceSats() {
+        for (const ch of channels) {`;
+const errored = `    getErroredBalanceSats(channels = this.node.listChannels()) {
         let totalMsat = 0n;
-        for (const ch of this.node.listChannels()) {`;
+        for (const ch of channels) {`;
 const swap = '        this.node.destroy();';
 const channels = '        return this.node.listChannels().map((ch) => this.toChannelInfo(ch));';
 const signature = '    _openChannel(pubkey, amountSats, { pushSats, satsPerVbyte, max = false, trusted = false }) {';
