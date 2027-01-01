@@ -13,15 +13,18 @@ export const ORIGINAL_METHOD = `    async getNewAddress() {
         return result.value.addressIndex.address;
     }`;
 export const FRESH_METHOD = `
-    // chicory-host-fresh-address-v1: persist the advance before watching it.
+    // chicory-host-fresh-address-v2: persist the advance before watching it.
     async getFreshReceiveAddress() {
-        const current = await this.wallet.fetchNextAvailableAddress();
-        if (current.isErr()) throw new errors_1.BeignetError('ADDRESS_FAILED', current.error.message);
-        const generated = await this.wallet.generateNewReceiveAddress();
-        if (generated.isErr()) throw new errors_1.BeignetError('ADDRESS_FAILED', generated.error.message);
-        const address = generated.value.address;
-        if (address === current.value.addressIndex.address)
-            throw new errors_1.BeignetError('RECEIVE_ADDRESS_LIMIT', 'The unused receive address limit has been reached.');
+        // While a payment arrives, the new address can be the one the wallet has just named. At its limit it always is.
+        let address;
+        for (let tries = 0; address === undefined; tries++) {
+            if (tries === 3) throw new errors_1.BeignetError('RECEIVE_ADDRESS_LIMIT', 'The unused receive address limit has been reached.');
+            const current = await this.wallet.fetchNextAvailableAddress();
+            if (current.isErr()) throw new errors_1.BeignetError('ADDRESS_FAILED', current.error.message);
+            const generated = await this.wallet.generateNewReceiveAddress();
+            if (generated.isErr()) throw new errors_1.BeignetError('ADDRESS_FAILED', generated.error.message);
+            if (generated.value.address !== current.value.addressIndex.address) address = generated.value.address;
+        }
         const bitcoin = require('bitcoinjs-lib');
         const script = bitcoin.address.toOutputScript(address, this.getBitcoinNetwork());
         const scriptHash = require('crypto').createHash('sha256').update(script).digest().reverse().toString('hex');
@@ -63,7 +66,7 @@ export function patchEngine(directory) {
   const root = path.resolve(directory);
   if (fs.existsSync(path.join(root, '.git'))) throw new Error('Refusing to patch a source checkout. Install or copy the engine first.');
   const packageInfo = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  if (packageInfo.name !== 'beignet' || packageInfo.version !== '0.47.12') throw new Error('The host patch requires exactly Beignet 0.47.12.');
+  if (packageInfo.name !== 'beignet' || packageInfo.version !== '0.47.15') throw new Error('The host patch requires exactly Beignet 0.47.15.');
   const nodePath = path.join(root, 'dist/cli/beignet-node.js');
   const daemonPath = path.join(root, 'dist/cli/daemon.js');
   const node = fs.readFileSync(nodePath, 'utf8');
@@ -71,7 +74,7 @@ export function patchEngine(directory) {
   // Each patch is either already applied exactly once or applies to its
   // reviewed original exactly once. Both are checked before anything is written.
   const freshDone = once(node, FRESH_METHOD) && once(daemon, FRESH_ROUTE) && RESPONSES.every(([, replacement]) => once(daemon, replacement));
-  if (!freshDone && (node.includes('chicory-host-fresh-address-v1') || daemon.includes('chicory-host-fresh-address-v1') || !once(node, ORIGINAL_METHOD) || !once(daemon, ORIGINAL_ROUTE) || !RESPONSES.every(([original]) => once(daemon, original))))
+  if (!freshDone && (node.includes('chicory-host-fresh-address-') || daemon.includes('chicory-host-fresh-address-v1') || !once(node, ORIGINAL_METHOD) || !once(daemon, ORIGINAL_ROUTE) || !RESPONSES.every(([original]) => once(daemon, original))))
     throw new Error('The engine source shape does not match the reviewed fresh-address patch. No files were changed.');
   const reserveDone = once(node, WALLET_ZERO_RESERVE) && !node.includes(ORIGINAL_ZERO_RESERVE);
   if (!reserveDone && (node.includes('chicory-host-zero-reserve-v1') || !once(node, ORIGINAL_ZERO_RESERVE)))

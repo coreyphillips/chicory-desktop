@@ -96,7 +96,7 @@ writable. This is test infrastructure, separate from the app container.
 
 ## Prepare the host engine
 
-The production image installs Beignet 0.47.11 and applies the project-owned
+The production image installs Beignet 0.47.15 and applies the project-owned
 fresh-address, zero-reserve and startup patches during its engine stage. For local development, install
 the engine in a separate directory rather than patching a source checkout:
 

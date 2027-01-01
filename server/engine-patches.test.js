@@ -7,7 +7,7 @@ const os = require('node:os');
 const vm = require('node:vm');
 const { payments, networks } = require('bitcoinjs-lib');
 
-async function fixture(t, version = '0.47.12') {
+async function fixture(t, version = '0.47.15') {
   const patch = await import('../scripts/apply-engine-patches.mjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chicory-engine-patch-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -81,8 +81,34 @@ test('fresh addresses advance durably and wait for their exact subscription befo
   assert.equal(calls[0], 'persisted'); assert.equal(calls[1].scriptHashes[0].length, 64); assert.equal(acknowledged, false);
   release({ isErr: () => false });
   assert.equal(await pending, fresh);
-  node.wallet.generateNewReceiveAddress = async () => ({ isErr: () => false, value: { address: current } });
+  // While a payment arrives, the wallet can give the address that it has just named. That is no limit yet.
+  let asked = 0;
+  const named = times => async () => ({ isErr: () => false, value: { address: ++asked > times ? fresh : current } });
+  for (const times of [1, 2]) {
+    asked = 0;
+    node.wallet.generateNewReceiveAddress = named(times);
+    assert.equal(await node.getFreshReceiveAddress(), fresh);
+    assert.equal(asked, times + 1);
+  }
+  asked = 0;
+  node.wallet.generateNewReceiveAddress = named(Infinity);
+  const watched = calls.length;
   await assert.rejects(node.getFreshReceiveAddress(), { code: 'RECEIVE_ADDRESS_LIMIT' });
+  assert.deepEqual([asked, calls.length], [3, watched]);
+  // What does not answer at all is not asked again.
+  asked = 0;
+  node.wallet.generateNewReceiveAddress = async () => { asked += 1; return { isErr: () => true, error: { message: 'gone' } }; };
+  await assert.rejects(node.getFreshReceiveAddress(), { code: 'ADDRESS_FAILED', message: 'gone' });
+  assert.equal(asked, 1);
+});
+
+test('an engine with the address patch of an earlier release is refused, since both methods would stand in it', async t => {
+  const { dir, patch, file } = await fixture(t);
+  patch.patchEngine(dir);
+  const older = fs.readFileSync(file, 'utf8').replace('fresh-address-v2', 'fresh-address-v1').replace('let address;', 'let address; // older');
+  fs.writeFileSync(file, older);
+  assert.throws(() => patch.patchEngine(dir), /fresh-address patch\. No files were changed/);
+  assert.equal(fs.readFileSync(file, 'utf8'), older);
 });
 
 test('a desktop wallet accepts its primary reserve waiver and a primary keeps its role', async t => {

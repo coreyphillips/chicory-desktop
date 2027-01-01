@@ -32,10 +32,10 @@
   },
   "wallet-core": {
     "repository": "https://github.com/coreyphillips/beignet-wallet-core",
-    "commit": "a896f8cdc43d3169f4f95ca2a09ed3c00b60e94c",
+    "commit": "ebf3ffc5f3172c0f5974163d536fa0491a3bc26f",
     "destination": "package.json dependency"
   },
-  "engineVersion": "0.47.12",
+  "engineVersion": "0.47.15",
   "beignet-portable-engine": {
     "repository": "https://github.com/coreyphillips/beignet-portable-engine",
     "startup": "cf24cd9867cdf563995645f98098ecb1c5bf2d9c",
